@@ -1,5 +1,8 @@
 """Qwen3-1.7B 非思考蒸馏器：把压缩丢弃的原文消化成 typed 记忆条目。
 
+另带夜扫复核模式（2026-11-29）：review() 对存量 suspicious 条目批量判存废
+（uid/verdict/reason），解析失败整体 None（宁漏勿误）。
+
 Qwen3 官方 chat 模板的非思考形态：<|im_start|> system/user/assistant，
 助手侧无 <think> 引导；要求模型只输出 JSON 数组
 [{content, kind∈fact|decision|preference|artifact, scope∈project|global,
@@ -39,6 +42,7 @@ MAX_BATCH_TEXTS: Final = 5  # 5 条 × ~93 tok ≈ 470 ≪ MAX_NEW_TOKENS=1024�
 # 2000（批原文）＋~450（模板/指令/system，含 2026-10-26 判据门＋负例）≈ 2450 tok < 4096。
 # （近邻段已随 2026-11-26 dream 改制移除——预算算术保留为输入上界回归锚。）
 MAX_INPUT_CHARS: Final = 2000  # 批原文截断（与 n_ctx 4096 配套，中文 ~1 token/字）
+REVIEW_DOC_CHARS: Final = 512  # 复核条目正文截断（对齐 reranker doc 截断口径）
 IM_END: Final = "<|im_end|>"
 VALID_KINDS: Final = ("fact", "decision", "preference", "artifact")
 VALID_SCOPES: Final = ("project", "global")
@@ -112,6 +116,83 @@ def _normalize(entry: Any) -> dict | None:
     # supersedes 契约已移除（dream 设计 2026-11-26）：模型只管蒸馏本身，
     # 自作主张输出的 supersedes 一律剥离——取代判定在 flush 应用侧（机械）。
     return out
+
+
+REVIEW_SYSTEM_PROMPT: Final = (
+    "You review stored memory entries and judge whether each is worth "
+    "keeping. Respond with ONLY a JSON array - no markdown fences, no "
+    'commentary. Each element has keys "idx" (verbatim index from input), '
+    '"verdict" ("keep" or "drop"), "reason" (short). Keep entries with '
+    "durable knowledge: a bug with root cause or fix, a weighed decision, "
+    "a reusable pitfall, a preference, or durable project facts. Drop "
+    "transient bookkeeping: status receipts, task or session references, "
+    "one-off events with no reuse value. When unsure, keep."
+)
+
+
+def format_review_prompt(entries: list[tuple[str, str]]) -> str:
+    """复核 prompt：每条序号＋截断正文，模型按序号回 keep/drop。
+
+    uid 不进模型（长 hex 抄写易失败），序号在应用侧映射回 uid。
+    """
+    joined = "\n---\n".join(
+        f"[{i}] {content[:REVIEW_DOC_CHARS]}" for i, (_, content) in enumerate(entries)
+    )
+    return (
+        "<|im_start|>system\n"
+        + REVIEW_SYSTEM_PROMPT
+        + IM_END
+        + "\n<|im_start|>user\n"
+        + f"<<<ENTRIES>>>\n{joined}\n<<<END>>>"
+        + IM_END
+        + "\n<|im_start|>assistant\n"
+    )
+
+
+def _parse_review(raw: str, count: int) -> list[dict] | None:
+    """复核输出容错解析（截首 [ 至末 ]＋逐对象抢救，同 _parse 口径）。
+
+    归一（宁漏勿误）：idx 越界/非字典丢弃；verdict 未知值归 keep；
+    缺 reason 补空。0 个完整对象 → None。
+    """
+    start = raw.find("[")
+    if start == -1:
+        return None  # 无 '['：纯 prose/空围栏，无抢救面
+    objs: list[Any] | None = None
+    end = raw.rfind("]")
+    if end > start:
+        try:
+            data = json.loads(raw[start : end + 1])
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, list):
+            objs = data
+    if objs is None:
+        dec, salvaged, i = json.JSONDecoder(), [], start + 1
+        while i < len(raw):
+            while i < len(raw) and raw[i] in " \t\r\n,":  # 跳空白与逗号找 '{'
+                i += 1
+            if i >= len(raw) or raw[i] != "{":
+                break
+            try:
+                obj, i = dec.raw_decode(raw, i)
+                salvaged.append(obj)
+            except json.JSONDecodeError:
+                break  # 首个残缺对象即截断点，抢救结束
+        objs = salvaged
+    out: list[dict] = []
+    for o in objs:
+        if not isinstance(o, dict):
+            continue
+        idx = o.get("idx")
+        if isinstance(idx, bool) or not isinstance(idx, int) or not 0 <= idx < count:
+            continue
+        verdict = str(o.get("verdict", "")).strip().lower()
+        reason = o.get("reason")
+        out.append({"idx": idx,
+                    "verdict": "drop" if verdict == "drop" else "keep",
+                    "reason": reason if isinstance(reason, str) else ""})
+    return out or None
 
 
 def _parse(raw: str) -> list[dict] | None:
@@ -307,3 +388,71 @@ class Distiller:
             finally:
                 self._slot.release()
         return None
+
+    # ---------- 夜扫复核模式（2026-11-29：suspicious 池判存废） ----------
+
+    def review(self, entries: list[tuple[str, str]]) -> list[dict] | None:
+        """(uid, content) 批量复核 → [{uid, verdict, reason}]；任何失败整体 None。
+
+        与 distill 的差异：解析抖动也返回 None——复核无 pending 重试队列，
+        宁可不判也不误删（宁漏勿误）。批 ≤MAX_BATCH_TEXTS；模型侧用序号
+        （uid 不进模型防抄写失败），应用侧映射回 uid；未回判条目不在结果。
+        """
+        if not self.available or not entries:
+            return None
+        judged: dict[str, dict] = {}
+        for i in range(0, len(entries), MAX_BATCH_TEXTS):
+            chunk = entries[i : i + MAX_BATCH_TEXTS]
+            verdicts = self._review_group(chunk)
+            if verdicts is None:
+                return None
+            for v in verdicts:
+                uid = chunk[v["idx"]][0]
+                judged[uid] = {"uid": uid, "verdict": v["verdict"],
+                               "reason": v["reason"]}
+        return [judged[uid] for uid, _ in entries if uid in judged]
+
+    def _review_group(self, entries: list[tuple[str, str]]) -> list[dict] | None:
+        """单块复核（≤MAX_BATCH_TEXTS 条）：硬件/解析任一失败 → None（fail-open 跳过）。"""
+        if not self.available or not entries:
+            return None
+        for _attempt in range(2):  # 第二轮仅用于 GPU 推理失败后的 CPU 重建重试
+            try:
+                model = self._slot.acquire("distill", self._load)
+            except Exception as exc:
+                log.warning("复核模型加载失败（%s: %s）", type(exc).__name__, exc)
+                return None
+            try:
+                # None＝输出不可解析：直接跳过（不 raise 不重试——复核无重试队列）
+                return _parse_review(
+                    self._generate_review(model, entries), len(entries))
+            except _GpuInferenceError as exc:
+                gpu_breaker.quarantine(model)
+                gpu_breaker.trip(f"review CUDA error: {exc}")
+                self._force_cpu = True
+                log.warning("GPU 复核失败（%s）——熔断＋CPU 重建重试", exc)
+                self._slot.evict("distill")  # 解引用损坏的 GPU 槽模型（不销毁）
+            except Exception as exc:
+                log.warning("复核失败（%s: %s）——跳过", type(exc).__name__, exc)
+                return None
+            finally:
+                self._slot.release()
+        return None
+
+    def _generate_review(self, model: Any, entries: list[tuple[str, str]]) -> str:
+        try:
+            with gpu_breaker.INFER_LOCK:  # 跨模型 GPU 推理全局互斥（同 _generate）
+                resp = model.create_completion(
+                    format_review_prompt(entries),
+                    max_tokens=MAX_NEW_TOKENS,
+                    temperature=0.1,
+                    stop=[IM_END],
+                )
+        except Exception as exc:
+            if self.device != "cuda":
+                raise
+            raise _GpuInferenceError(str(exc)) from exc
+        try:
+            return resp["choices"][0]["text"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ValueError("completion 响应缺 text") from exc

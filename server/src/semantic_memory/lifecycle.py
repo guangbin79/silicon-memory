@@ -531,9 +531,45 @@ def _brief(content: str, cap: int = 80) -> str:
     return flat if len(flat) <= cap else flat[: cap - 1] + "…"
 
 
-def noise_sweep(store: MemoryStore, dry_run: bool = False, page_size: int = 200) -> dict:
+def _llm_review_suspicious(store: MemoryStore, suspicious: list[dict],
+                           distiller, llm_apply: bool, dry_run: bool):
+    """疑似池 LLM 复核（2026-11-29）：verdict 挂回报告条目；判 drop 且
+    llm_apply 且非 dry_run 才 forget 软删（可逆）。
+
+    无接线/模型不可用/解析失败 → "skipped"（不判不删，宁漏勿误）；
+    未回判条目视同 keep。
+    """
+    if distiller is None or not distiller.is_available():
+        return "skipped"
+    rows = store.get_many([s["uid"] for s in suspicious])
+    entries = [(r["uid"], r["content"]) for r in rows  # get_many 已滤 deleted/superseded
+               if r["content"]]
+    verdicts = distiller.review(entries) if entries else []
+    if verdicts is None:
+        return "skipped"
+    vmap = {v["uid"]: v for v in verdicts}
+    dropped: list[str] = []
+    for s in suspicious:
+        v = vmap.get(s["uid"])
+        if v is None:
+            continue
+        s["llm_verdict"] = {"verdict": v["verdict"], "reason": v["reason"]}
+        if v["verdict"] == "drop":
+            dropped.append(s["uid"])
+    applied = False
+    if dropped and llm_apply and not dry_run:
+        for uid in dropped:
+            store.forget(uid)
+        applied = True
+    return {"reviewed": len(verdicts), "dropped": dropped, "applied": applied}
+
+
+def noise_sweep(store: MemoryStore, dry_run: bool = False, page_size: int = 200,
+                distiller=None, llm_apply: bool = False) -> dict:
     """夜扫一次：全库活条目过噪声谓词，命中→forget 软删；疑似→只进晨报。
 
+    疑似池可交蒸馏模型 LLM 复核（distiller 接线即启用）：verdict 挂晨报，
+    llm_apply 才实删；模型不可用/失败 → llm_review="skipped" 不判不删。
     单飞与 flush 同款：已有实例在跑则本次跳过。凭据族独立兜底直接命中。
     dry_run=True 零写入，报告照常带 forgotten 候选。
     分页自补偿：软删行使 deleted=0 窗口前移，offset 回退等量防跳页；
@@ -580,6 +616,9 @@ def noise_sweep(store: MemoryStore, dry_run: bool = False, page_size: int = 200)
                 break
         report: dict = {"scanned": scanned, "forgotten": forgotten,
                         "suspicious": suspicious}
+        if suspicious:  # 无疑似不挂键：旧报告消费面零变化
+            report["llm_review"] = _llm_review_suspicious(
+                store, suspicious, distiller, llm_apply, dry_run)
         if dry_run:
             report["dry_run"] = True
         return report
@@ -616,13 +655,14 @@ def write_noise_sweep_log(report: dict) -> Path:
     return path
 
 
-def _noise_sweep_daemon(store: MemoryStore, at: str) -> None:
+def _noise_sweep_daemon(store: MemoryStore, at: str, distiller=None) -> None:
     hh, mm = _parse_sweep_at(at)
     while True:
         now = datetime.now()
         time.sleep(max(0.0, (_next_sweep_run(hh, mm, now) - now).total_seconds()))
         try:
-            report = noise_sweep(store)
+            # daemon 恒 report-only（llm_apply=False）：LLM 复核实删走 CLI --llm-apply 显式接管
+            report = noise_sweep(store, distiller=distiller)
             # 先 log.info 后落盘：写文件失败（目录占用/盘满）报告仍留服务日志；
             # skipped 让位事件同样留痕（防夜夜让位无观察面）
             log.info("noise sweep: %s", json.dumps(report, ensure_ascii=False))
@@ -632,9 +672,9 @@ def _noise_sweep_daemon(store: MemoryStore, at: str) -> None:
             log.exception("noise sweep failed")
 
 
-def start_noise_sweep_daemon(store: MemoryStore, at: str) -> None:
+def start_noise_sweep_daemon(store: MemoryStore, at: str, distiller=None) -> None:
     if at.strip().lower() == "off":  # 外部统一调度（maintain --apply）接管时关内置夜扫；standalone 缺省仍 03:30
         return
     _parse_sweep_at(at)  # 线程前校验：非法即在 serve() 同步抛出，兑现启动 fail-fast
-    threading.Thread(target=_noise_sweep_daemon, args=(store, at),
+    threading.Thread(target=_noise_sweep_daemon, args=(store, at, distiller),
                      daemon=True, name="noise-sweep").start()

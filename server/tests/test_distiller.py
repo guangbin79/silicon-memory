@@ -18,6 +18,7 @@ from semantic_memory.distiller import (
     DistillParseError,
     Distiller,
     _parse,
+    _parse_review,
     format_prompt,
 )
 
@@ -201,6 +202,72 @@ def test_empty_texts_returns_none(monkeypatch, gguf):
     d = make_distiller(monkeypatch, gguf, mock)
     assert d.distill([], "p") is None
     assert mock.prompts == []  # 未触发任何推理
+
+
+class MockReviewModel:
+    """复核 mock：create_completion 按序弹 outputs；探针（无 <<<ENTRIES>>>）固定应答。"""
+
+    def __init__(self, outputs=None):
+        self.outputs = list(outputs or [])
+        self.prompts: list[str] = []
+
+    def create_completion(self, prompt, max_tokens=1, **_):
+        self.prompts.append(prompt)
+        if "<<<ENTRIES>>>" not in prompt:  # 加载探针
+            return {"choices": [{"text": ""}]}
+        return {"choices": [{"text": self.outputs.pop(0) if self.outputs else "[]"}]}
+
+    def close(self):
+        pass
+
+
+def test_parse_review_tolerant_and_conservative():
+    """容错解析＋保守归一：越界 idx 丢弃、未知 verdict 归 keep（宁漏勿误）。"""
+    raw = '```json\n[{"idx": 0, "verdict": "Drop", "reason": "r1"}, {"idx": 1, "verdict": "keep"}]\n```'
+    assert _parse_review(raw, 2) == [
+        {"idx": 0, "verdict": "drop", "reason": "r1"},
+        {"idx": 1, "verdict": "keep", "reason": ""},
+    ]
+    raw2 = '[{"idx": 5, "verdict": "drop"}, {"idx": 0, "verdict": "maybe"}, "x", {"idx": 1, "verdict": "DROP"}]'
+    assert _parse_review(raw2, 2) == [
+        {"idx": 0, "verdict": "keep", "reason": ""},   # 未知 verdict → keep
+        {"idx": 1, "verdict": "drop", "reason": ""},   # 大小写归一
+    ]                                                   # idx=5 越界、"x" 非字典 → 丢弃
+    assert _parse_review("无方括号 prose", 2) is None
+
+
+def test_parse_review_salvages_truncated_array():
+    raw = '[{"idx": 0, "verdict": "keep"}, {"idx": 1, "verdict": "dro'
+    assert _parse_review(raw, 2) == [{"idx": 0, "verdict": "keep", "reason": ""}]
+    assert _parse_review("[", 2) is None  # 零完整对象
+
+
+def test_review_maps_idx_back_to_uid(monkeypatch, gguf):
+    """复核：模型按序号回 keep/drop，应用侧映射回 uid；缺 reason 补空。"""
+    mock = MockReviewModel(
+        outputs=['[{"idx": 0, "verdict": "drop", "reason": "任务回执"}, '
+                 '{"idx": 1, "verdict": "keep"}]'])
+    d = make_distiller(monkeypatch, gguf, mock)
+    assert d.review([("u-甲", "条目甲全文"), ("u-乙", "条目乙全文")]) == [
+        {"uid": "u-甲", "verdict": "drop", "reason": "任务回执"},
+        {"uid": "u-乙", "verdict": "keep", "reason": ""},
+    ]
+    prompt = mock.prompts[-1]
+    assert "<<<ENTRIES>>>" in prompt and "<<<END>>>" in prompt
+    assert "[0] 条目甲全文" in prompt and "[1] 条目乙全文" in prompt
+
+
+def test_review_unparsed_output_fails_open(monkeypatch, gguf):
+    """复核输出不可解析 → 整体 None（fail-open：宁可不判，不误删）。"""
+    mock = MockReviewModel(outputs=["纯 prose 无 JSON"])
+    d = make_distiller(monkeypatch, gguf, mock)
+    assert d.review([("u", "c")]) is None
+
+
+def test_review_unavailable_or_empty_returns_none(monkeypatch, gguf):
+    assert Distiller(None).review([("u", "c")]) is None  # 未配置
+    d = make_distiller(monkeypatch, gguf, MockReviewModel())
+    assert d.review([]) is None  # 空批
 
 
 def test_disabled_without_model():

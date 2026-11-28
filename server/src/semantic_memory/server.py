@@ -430,7 +430,8 @@ def api_maintenance_backfill() -> dict:
 
 
 def api_maintenance_noise_sweep(body: dict) -> dict:
-    return noise_sweep(store, dry_run=bool(body.get("dry_run")))
+    return noise_sweep(store, dry_run=bool(body.get("dry_run")),
+                       distiller=distiller, llm_apply=bool(body.get("llm_apply")))
 
 
 def _strip_lone_surrogates(text: str) -> str:
@@ -931,7 +932,7 @@ def _install_exit_handler() -> None:
 def serve() -> None:
     """HTTP 主循环：ThreadingHTTPServer 构造即绑定（port=0 时读回真实端口）→ 发布 → 常驻。"""
     _install_exit_handler()
-    start_noise_sweep_daemon(store, cfg.noise_sweep_at)  # 夜扫：每日定点全库清扫＋晨报
+    start_noise_sweep_daemon(store, cfg.noise_sweep_at, distiller=distiller)  # 夜扫：每日定点全库清扫＋晨报（LLM 复核 report-only）
     httpd = http.server.ThreadingHTTPServer((cfg.host, cfg.port), _Handler)
     httpd.daemon_threads = True
     _announce(httpd.server_address[1])
@@ -1256,7 +1257,10 @@ def main() -> None:
         print(json.dumps(run_sweep(store), ensure_ascii=False))
         return
     if cmd == "noise-sweep":  # 夜扫维护 CLI（与 purge/distill 同级，不经 HTTP 批量闸）
-        print(json.dumps(noise_sweep(store, dry_run="--dry-run" in args), ensure_ascii=False))
+        # --llm-apply：suspicious 池 LLM 复核判 drop 者实删（缺省 report-only）
+        print(json.dumps(noise_sweep(store, distiller=distiller,
+                                     dry_run="--dry-run" in args,
+                                     llm_apply="--llm-apply" in args), ensure_ascii=False))
         return
     if cmd == "dream":  # 做梦（groom 定时调用）：缺省 report-only，--apply 落写
         print(json.dumps(run_dream(store, cfg, distiller, embedder,

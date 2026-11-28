@@ -38,6 +38,9 @@ TOKEN_BARE = "token: " + "ab" * 20  # token:+≥40 位独立兜底族
 SUSPICIOUS = ("[agora] task ag-1 note from ses_y\n"
               "部署完成 done，commit 88c9662ed9005f50f826d8a11df04aea75251749，"
               "根因是证书过期")
+SUSP2 = ("[agora] task ag-2 note from ses_z\n"
+         "验证完成 done，commit 5d5164d6bf2f179a66d95c90d6bad1951aabbccd，"
+         "结论保留在 findings 文档")
 KNOWLEDGE = "构建失败，根因是缺 submodule 初始化"
 
 NOISE = {"done": DONE_HASH, "merged": MERGED_RECYCLED,
@@ -59,6 +62,21 @@ def _seed(store: MemoryStore, contents: dict) -> dict:
 def _row(store: MemoryStore, uid: str):
     return store.conn.execute(
         "SELECT deleted FROM memories WHERE uid=?", (uid,)).fetchone()
+
+
+class FakeDistiller:
+    """复核桩：固定返回 verdicts（None 模拟模型失败）；记录送审条目。"""
+
+    def __init__(self, verdicts):
+        self.verdicts = verdicts
+        self.calls: list[list[tuple[str, str]]] = []
+
+    def is_available(self) -> bool:
+        return True
+
+    def review(self, entries):
+        self.calls.append(list(entries))
+        return self.verdicts
 
 
 def test_sweep_forgets_three_families_keeps_knowledge(store):
@@ -88,6 +106,59 @@ def test_suspicious_reported_not_deleted(store):
     item = report["suspicious"][0]
     assert item["uid"] == uid and len(item["weak_signals"]) == 3
     assert store.get_one(uid) is not None  # 疑似不动，只进晨报
+
+
+def test_llm_review_report_only_verdicts_not_deleted(store):
+    """复核默认 report-only：verdict 挂报告、零删除；只送 suspicious 全文。"""
+    uids = _seed(store, {"susp": SUSPICIOUS, "knowledge": KNOWLEDGE})
+    fake = FakeDistiller([{"uid": uids["susp"], "verdict": "drop", "reason": "任务回执"}])
+    report = noise_sweep(store, distiller=fake)
+    assert report["llm_review"] == {"reviewed": 1, "dropped": [uids["susp"]],
+                                    "applied": False}
+    assert report["suspicious"][0]["llm_verdict"] == {"verdict": "drop", "reason": "任务回执"}
+    assert _row(store, uids["susp"])["deleted"] == 0  # report-only：默认不删
+    assert fake.calls == [[(uids["susp"], SUSPICIOUS)]]
+
+
+def test_llm_review_apply_drops_and_keeps(store):
+    """llm_apply=True：判 drop 者软删（可逆），判 keep 者不动。"""
+    uids = _seed(store, {"susp1": SUSPICIOUS, "susp2": SUSP2, "knowledge": KNOWLEDGE})
+    fake = FakeDistiller([
+        {"uid": uids["susp1"], "verdict": "drop", "reason": "回执"},
+        {"uid": uids["susp2"], "verdict": "keep", "reason": "含 findings 结论"},
+    ])
+    report = noise_sweep(store, distiller=fake, llm_apply=True)
+    assert report["llm_review"]["applied"] is True
+    assert report["llm_review"]["dropped"] == [uids["susp1"]]
+    assert _row(store, uids["susp1"])["deleted"] == 1  # drop 软删
+    assert _row(store, uids["susp2"])["deleted"] == 0  # keep 不动
+
+
+def test_llm_review_model_failure_skips(store):
+    """模型失败（review→None）：llm_review=skipped，不挂 verdict、零删除。"""
+    uids = _seed(store, {"susp": SUSPICIOUS})
+    fake = FakeDistiller(None)
+    report = noise_sweep(store, distiller=fake, llm_apply=True)
+    assert report["llm_review"] == "skipped"
+    assert "llm_verdict" not in report["suspicious"][0]
+    assert _row(store, uids["susp"])["deleted"] == 0
+
+
+def test_llm_review_without_distiller_marks_skipped(store):
+    """未接线（旧调用面）：llm_review=skipped，行为与既有完全一致。"""
+    uid = _seed(store, {"susp": SUSPICIOUS})["susp"]
+    report = noise_sweep(store)
+    assert report["llm_review"] == "skipped"
+    assert _row(store, uid)["deleted"] == 0
+
+
+def test_llm_review_dry_run_wins_over_apply(store):
+    """dry_run＋llm_apply 同真：报告照常带 verdict，但零写入。"""
+    uids = _seed(store, {"susp": SUSPICIOUS})
+    fake = FakeDistiller([{"uid": uids["susp"], "verdict": "drop", "reason": "回执"}])
+    report = noise_sweep(store, distiller=fake, dry_run=True, llm_apply=True)
+    assert report["llm_review"]["applied"] is False
+    assert _row(store, uids["susp"])["deleted"] == 0
 
 
 def test_dry_run_zero_writes(store):
