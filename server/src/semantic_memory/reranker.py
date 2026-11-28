@@ -32,10 +32,10 @@ log = logging.getLogger("semantic_memory.reranker")
 MAX_DOC_CHARS: Final = 512  # 官方建议的文档截断长度（字符）
 RERANK_N_CTX: Final = 1024  # system+instruct+query+512字符文档 ≯400 token；logits_all 的 scores 矩阵=n_ctx×n_vocab（1024×151936×4B≈622MB）
 DEFAULT_INSTRUCT: Final = (
-    "Given a query from a coding agent session, retrieve durable memories "
-    "(bugs with root causes, weighed decisions, reusable pitfalls, preferences) "
-    "relevant to the query"
-)  # 2026-11-29 记忆场景版（原 Qwen 官方网页搜索模板）；可经 MEMORY_RERANK_INSTRUCT 覆盖
+    "Given a web search query, retrieve relevant passages that answer the query"
+)  # 官方模板（2026-11-29 eval 数据裁定：记忆场景版致 recall@1 0.170→0.120 / MRR 0.185→0.151
+  # 的纯排序回归——run_eval 不过阈值门，三档阈值数字逐位相同证排序本身变差；
+  # 场景版可经 MEMORY_RERANK_INSTRUCT 显式启用）
 SYSTEM_PROMPT: Final = (
     "Judge whether the Document meets the requirements based on the Query and "
     'the Instruct provided. Note that the answer can only be "yes" or "no"'
