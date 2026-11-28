@@ -510,12 +510,13 @@ def rest_recall(body: dict) -> dict | tuple[int, dict]:
     return out
 
 
-# 入队路由（r3 评审）：chat/compaction 是蒸馏队列的投料源——落盘缓冲、热路径零 LLM；
-# 显式 remember / tool capture 保持直存（即时可见，也避免队列无人投料的死管道）。
-QUEUED_SOURCES = frozenset({"compaction", "chat"})
-# W 写侧门的自动捕获源＝队列源＋工具产物捕获（插件 execute.after 白名单制，也是
-# 钩子自动发出而非用户显式——终闸 B1：漏它则 /tmp 噪声经全局桶跨项目注入复活）。
-AUTO_SOURCES = QUEUED_SOURCES | {"tool"}
+# 入队路由（r3 评审）：chat/compaction/tool 是蒸馏队列的投料源——落盘缓冲、热路径零 LLM；
+# tool 捕获并入（2026-11-29 热记忆 LLM 判断设计）：工具产物同样过蒸馏器判「值得记」，
+# 多数瞬态产物被丢弃即垃圾减量目的；显式 remember 保持直存（调用方已按三信号判过）。
+QUEUED_SOURCES = frozenset({"compaction", "chat", "tool"})
+# W 写侧门的自动捕获源＝队列源（tool 已并入）——钩子自动发出而非用户显式
+# ——终闸 B1：漏它则 /tmp 噪声经全局桶跨项目注入复活。
+AUTO_SOURCES = QUEUED_SOURCES
 
 
 def _spawn_flush() -> None:

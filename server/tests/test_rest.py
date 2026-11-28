@@ -368,22 +368,22 @@ def _pending_count():
 
 
 def test_ingest_routing_queue_vs_direct(client):
-    """路由断言：compaction/chat 入队不直存；tool/remember 直存不入队。"""
+    """路由断言：compaction/chat/tool 入队不直存；remember 直存不入队。"""
     mem_before = server.store.stats()["total"]
     r = client.post("/ingest", json={"content": "压缩入队验证 QX5q", "source": "compaction",
                                      "project": "queue-proj", "session_id": "s5"})
     assert r.status_code == 200 and r.json()["queued"] is True
     r = client.post("/ingest", json={"content": "聊天入队验证 QX5q", "source": "chat"})
     assert r.json()["queued"] is True
-    r = client.post("/ingest", json={"content": "工具直存验证 QX5q", "source": "tool"})
-    assert r.json()["uid"]
+    r = client.post("/ingest", json={"content": "工具入队验证 QX5q", "source": "tool"})
+    assert r.json()["queued"] is True
     r = client.post("/ingest", json={"content": "显式记住直存验证 QX5q", "source": "remember"})
     assert r.json()["uid"]
     rows = server.store.conn.execute(
         "SELECT source FROM distill_queue WHERE status='pending' AND content LIKE '%QX5q%'"
     ).fetchall()
-    assert sorted(r["source"] for r in rows) == ["chat", "compaction"]
-    assert server.store.stats()["total"] == mem_before + 2
+    assert sorted(r["source"] for r in rows) == ["chat", "compaction", "tool"]
+    assert server.store.stats()["total"] == mem_before + 1
 
 
 def test_batch_threshold_triggers_flush(client, monkeypatch):
