@@ -105,7 +105,7 @@ def test_prompt_template_official_shape(monkeypatch, gguf):
     assert prompt.startswith("<|im_start|>system\n")
     assert SYS_SENTENCE in prompt
     assert "<|im_end|>\n<|im_start|>user\n" in prompt
-    assert f"<Instruct>: {DEFAULT_INSTRUCT}" in prompt  # 记忆场景默认（2026-11-29）
+    assert f"<Instruct>: {DEFAULT_INSTRUCT}" in prompt  # 内置默认（官方模板，26dacb3 eval 裁定）
     assert "<Query>: 部署用哪个分支" in prompt
     assert "<Document>: " + "A" * 512 in prompt
     assert "TAIL" not in prompt  # 文档截 512 字符
@@ -122,7 +122,7 @@ def test_format_prompt_short_doc_untouched():
 
 
 def test_instruct_default_and_custom_flow_into_prompt(monkeypatch, gguf):
-    """判别指令可注入：缺省用内置记忆场景默认，构造期自定义串进 prompt。"""
+    """判别指令可注入：缺省用内置默认（官方模板），构造期自定义串进 prompt。"""
     mock = MockRerankModel(scores=[(-0.1, -3.0)])
     monkeypatch.setattr(Reranker, "_new_model", lambda self, use_gpu: mock)
     rr = Reranker(gguf, device="cpu", budget_ms=500)

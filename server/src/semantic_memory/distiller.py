@@ -130,14 +130,27 @@ REVIEW_SYSTEM_PROMPT: Final = (
 )
 
 
+def _sanitize_for_prompt(text: str) -> str:
+    """剥离模板特殊 token/信封标记（C-F2 评审 2026-11-29）：条目内容可含
+    <|im_end|>/<|im_start|>，原文拼接会伪造 chat 模板轮操纵 verdict。"""
+    for t in ("<|im_start|>", "<|im_end|>",
+              "<<<ENTRIES>>>", "<<<END>>>", "<<<TEXT>>>"):
+        text = text.replace(t, "")
+    return text
+
+
 def format_review_prompt(entries: list[tuple[str, str]]) -> str:
     """复核 prompt：每条序号＋截断正文，模型按序号回 keep/drop。
 
     uid 不进模型（长 hex 抄写易失败），序号在应用侧映射回 uid。
+    内容经 _sanitize_for_prompt 防模板轮伪造；拼接总额截 MAX_INPUT_CHARS
+    （与蒸馏路同预算，B-W1 评审 2026-11-29：512×5 高密度字符批可把
+    prompt 顶破 n_ctx 4096，溢出 ValueError 曾被误判 CUDA 故障熔断）。
     """
     joined = "\n---\n".join(
-        f"[{i}] {content[:REVIEW_DOC_CHARS]}" for i, (_, content) in enumerate(entries)
-    )
+        f"[{i}] {_sanitize_for_prompt(content)[:REVIEW_DOC_CHARS]}"
+        for i, (_, content) in enumerate(entries)
+    )[:MAX_INPUT_CHARS]
     return (
         "<|im_start|>system\n"
         + REVIEW_SYSTEM_PROMPT
@@ -448,6 +461,9 @@ class Distiller:
                     temperature=0.1,
                     stop=[IM_END],
                 )
+        except ValueError:
+            raise  # n_ctx 溢出/响应形状类良性异常≠硬件损坏（B-W1）：不熔断，
+            # 上层 _review_group 泛化兜住→None 跳过本块
         except Exception as exc:
             if self.device != "cuda":
                 raise

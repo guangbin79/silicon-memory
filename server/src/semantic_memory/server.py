@@ -431,7 +431,10 @@ def api_maintenance_backfill() -> dict:
 
 def api_maintenance_noise_sweep(body: dict) -> dict:
     return noise_sweep(store, dry_run=bool(body.get("dry_run")),
-                       distiller=distiller, llm_apply=bool(body.get("llm_apply")))
+                       distiller=distiller,
+                       # 只认 JSON 布尔（C-F3 评审）：字符串真值会把删除开关翻成
+                       # fail-unsafe 方向；dry_run 误真方向安全，沿用 bool() 不动
+                       llm_apply=body.get("llm_apply") is True)
 
 
 def _strip_lone_surrogates(text: str) -> str:

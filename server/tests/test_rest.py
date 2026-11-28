@@ -126,6 +126,20 @@ def test_bulk_guard_401_and_200_with_token(client, with_token):
     assert r.status_code == 200 and "total_removed" in r.json()
 
 
+def test_noise_sweep_endpoint_llm_apply_strict_json_bool(client, with_token, monkeypatch):
+    """C-F3：llm_apply 只认 JSON 布尔——字符串 "false" 真值不得翻转删除开关。"""
+    captured = {}
+    monkeypatch.setattr(server, "noise_sweep",
+                        lambda store, **kw: captured.update(kw)
+                        or {"scanned": 0, "forgotten": [], "suspicious": []})
+    client.post("/api/maintenance/noise_sweep", json={"llm_apply": "false"},
+                headers={"authorization": "Bearer secret"})
+    assert captured["llm_apply"] is False  # 字符串真值＝fail-unsafe，拒收
+    client.post("/api/maintenance/noise_sweep", json={"llm_apply": True},
+                headers={"authorization": "Bearer secret"})
+    assert captured["llm_apply"] is True
+
+
 def test_noise_sweep_endpoint_bulk_guard_403_without_token(client):
     r = client.post("/api/maintenance/noise_sweep", json={})
     assert r.status_code == 403 and "MEMORY_TOKEN" in r.json()["error"]

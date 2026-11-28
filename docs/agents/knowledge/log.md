@@ -22,3 +22,7 @@
 ## [2026-11-26] ingest | dream-retention
 - 沉淀 dream-retention/graded-retention-deferred：Nature 分裂吸引子论文评估＝架构同构验证（数据/控制面分离↔分裂吸引子、去抑制写入↔capture 三信号、行为边界锁存↔压缩前冲刷、复馈存活↔touch 再确认），唯一候选「按确认次数分级 TTL 视界」证据门控暂不做（判据＝dream 报告复活量），零代码变更
 - Types: Decision
+
+## [2026-11-29] ingest | hotmem-llm-gate
+- 沉淀热记忆 LLM 判断四件套（写侧 tool 源并入 QUEUED_SOURCES 全自动捕获过蒸馏判断；夜扫 suspicious 池交蒸馏器 LLM 复核三铁律＝非 drop 即 keep/失败 skip/软删须 --llm-apply，模型侧序号回判防 uid 抄写失败；重排判别指令开 MEMORY_RERANK_INSTRUCT 配置缝；eval 数据裁定默认回退官方模板——场景版纯排序回归 recall@1 0.170→0.120、MRR 0.185→0.151，三档阈值逐位相同证排序本身变差）＋ Bug×2：run_eval 走 hybrid_recall 不过 rest_recall 阈值门，eval 验证不了 MEMORY_RECALL_MIN_RERANK（反过来可当排序/闸回归分离器）；终闸三分册评审加固×3（llama_cpp n_ctx 溢出 ValueError 曾被误包 CUDA 故障致重启级熔断——ValueError 先于硬件包装 re-raise＋复核拼接总额截 MAX_INPUT_CHARS；复核 prompt 未剥 <|im_end|>/<|im_start|> 可伪造 system 轮操纵 verdict——_sanitize_for_prompt 收口；HTTP llm_apply 布尔强转字符串真值 fail-unsafe——只认 JSON 布尔） @360181e @8bad009 @d968c31 @26dacb3 @07136b5
+- Types: Decision/Strategy/Bug Experience

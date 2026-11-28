@@ -77,7 +77,7 @@
 
 **Interfaces:**
 - Consumes: Task 1 后的 QUEUED_SOURCES（无直接依赖）；既有 `Distiller._slot/_load`、`store.get_many`、`store.forget`。
-- Produces: `Distiller.review(entries: list[tuple[str, str]]) -> list[dict] | None`（entries=(uid, content)，返回 `[{uid, verdict: "keep"|"drop", reason}]`，任一批失败整体 None）；`noise_sweep(store, dry_run=False, page_size=200, distiller=None, llm_apply=False) -> dict`（report 新增 `llm_review` 键：str "skipped" 或 `{reviewed, dropped_uids, applied}`；`suspicious[].llm_verdict` 可选字段）；CLI `--llm-apply`；HTTP body `llm_apply`。
+- Produces: `Distiller.review(entries: list[tuple[str, str]]) -> list[dict] | None`（entries=(uid, content)，返回 `[{uid, verdict: "keep"|"drop", reason}]`，任一批失败整体 None）；`noise_sweep(store, dry_run=False, page_size=200, distiller=None, llm_apply=False) -> dict`（report 新增 `llm_review` 键：str "skipped" 或 `{reviewed, dropped, applied}`，仅 suspicious 非空时挂键；`suspicious[].llm_verdict` 可选字段）；CLI `--llm-apply`；HTTP body `llm_apply`（只认 JSON 布尔）。
 
 - [ ] **Step 1: 失败测试**——test_distiller.py：①`_parse_review` 容错（围栏/前后闲话/逐对象抢救——镜像 _parse 测试写法）；②verdict 归一（"Drop"/"DROP"/未知值 → "drop"/"keep"）；③畸形输入 → None。test_noise_sweep.py（伪 distiller：固定 review() 返回值）：④report-only：suspicious 条目带 llm_verdict、库中 deleted=0；⑤llm_apply=True：drop 者 soft-deleted（deleted=1）、keep 者不动；⑥review() 返回 None：`llm_review=="skipped"`、零删除；⑦distiller=None：skipped；⑧dry_run＋llm_apply 同真：报告照常、零删除。
 - [ ] **Step 2: 后台跑两文件确认新测试 FAIL**。
