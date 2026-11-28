@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .paths import default_db_path, resolve_data_dir
+from .reranker import DEFAULT_INSTRUCT
 
 CONFIG_FILENAME = "config.toml"
 _SECRET_KEYS = ("token", "cloud_api_key")  # 写文件时触发 chmod 600 的密钥字段
@@ -147,6 +148,7 @@ class Config:
     rerank_auto: bool          # True → 启动时按空闲显存自动决定（auto 模式）
     rerank_candidates: int     # 送入重排的候选条数（RRF 融合后截取）
     rerank_budget_ms: int      # 单次 rerank 总预算（毫秒）；超时整体 fail-open
+    rerank_instruct: str       # 判别指令（记忆场景默认；空串回落内置默认，防空 prompt）
     # ---- 蒸馏（Qwen3-1.7B 非思考；调用面：flush_distill_queue + 三路触发）----
     distill_model: Path | None  # 蒸馏 GGUF；None → 蒸馏关闭（原文直存）
     distill_auto: bool          # True → 启动时按整卡总显存自动选型 1.7B/4B（auto 模式，2026-11-17）
@@ -274,6 +276,7 @@ class Config:
             rerank_auto=rerank_auto,
             rerank_candidates=int(s("MEMORY_RERANK_CANDIDATES", "rerank_candidates", "20")),
             rerank_budget_ms=int(s("MEMORY_RERANK_BUDGET_MS", "rerank_budget_ms", "1500")),  # 500→1500：2026-10-29 实测真实 20 候选热态 ~490ms，500 纯赌运气；1500 覆盖含首载冷调用
+            rerank_instruct=s("MEMORY_RERANK_INSTRUCT", "rerank_instruct", DEFAULT_INSTRUCT) or DEFAULT_INSTRUCT,
             distill_model=Path(distill_model) if distill_model else None,
             distill_auto=distill_auto,
             distill_batch=int(s("MEMORY_DISTILL_BATCH", "distill_batch", "20")),

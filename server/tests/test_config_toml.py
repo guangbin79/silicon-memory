@@ -73,6 +73,25 @@ def test_env_single_field_and_empty_string_semantics(monkeypatch, tmp_path):
     assert Config.from_env().rerank_model is None
 
 
+def test_rerank_instruct_env_toml_and_empty_fallback(monkeypatch, tmp_path):
+    """判别指令三态：内置记忆场景默认 / env·toml 覆盖 / 显式空串回落默认。"""
+    from semantic_memory.reranker import DEFAULT_INSTRUCT
+    dd = _data_dir(monkeypatch, tmp_path)
+    cfg = Config.from_env()  # 无 env 无文件 → 内置默认
+    assert cfg.rerank_instruct == DEFAULT_INSTRUCT
+    assert "coding agent session" in cfg.rerank_instruct  # 已换记忆场景（非网页模板）
+
+    monkeypatch.setenv("MEMORY_RERANK_INSTRUCT", "custom judge instruction")
+    assert Config.from_env().rerank_instruct == "custom judge instruction"
+
+    monkeypatch.setenv("MEMORY_RERANK_INSTRUCT", "")  # 显式空串回落内置默认（防空 prompt）
+    assert Config.from_env().rerank_instruct == DEFAULT_INSTRUCT
+
+    monkeypatch.delenv("MEMORY_RERANK_INSTRUCT", raising=False)
+    _write_toml(dd, 'rerank_instruct = "toml judge line"\n')
+    assert Config.from_env().rerank_instruct == "toml judge line"
+
+
 def test_write_config_secret_chmod_600_and_roundtrip(monkeypatch, tmp_path):
     dd = _data_dir(monkeypatch, tmp_path)
     path = write_config(dd, {"token": "s3cret", "port": 9000, "cloud_enabled": False})

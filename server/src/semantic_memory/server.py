@@ -175,7 +175,8 @@ def _build_core() -> dict:
         # 三模型各自常驻（2026-10-29 废弃单槽分时，换载开销真机不可接受）：
         # Reranker/Distiller 各持私有槽，单 occupant 永不换载。
         "reranker": Reranker(rerank_path, device=cfg.device,
-                              budget_ms=cfg.rerank_budget_ms),
+                              budget_ms=cfg.rerank_budget_ms,
+                              instruct=cfg.rerank_instruct),
         "distiller": Distiller(distill_path, cfg.device),
         "consolidator": Consolidator(
             cfg.cloud_base_url, cfg.cloud_api_key, cfg.cloud_model,

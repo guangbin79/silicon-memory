@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from semantic_memory.reranker import Reranker, format_prompt
+from semantic_memory.reranker import DEFAULT_INSTRUCT, Reranker, format_prompt
 from semantic_memory import gpu_breaker
 
 SYS_SENTENCE = (
@@ -105,7 +105,7 @@ def test_prompt_template_official_shape(monkeypatch, gguf):
     assert prompt.startswith("<|im_start|>system\n")
     assert SYS_SENTENCE in prompt
     assert "<|im_end|>\n<|im_start|>user\n" in prompt
-    assert "<Instruct>: Given a web search query" in prompt
+    assert f"<Instruct>: {DEFAULT_INSTRUCT}" in prompt  # 记忆场景默认（2026-11-29）
     assert "<Query>: 部署用哪个分支" in prompt
     assert "<Document>: " + "A" * 512 in prompt
     assert "TAIL" not in prompt  # 文档截 512 字符
@@ -119,6 +119,28 @@ def test_format_prompt_short_doc_untouched():
         + "<Instruct>: ins\n<Query>: q\n<Document>: doc"
         + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
     )
+
+
+def test_instruct_default_and_custom_flow_into_prompt(monkeypatch, gguf):
+    """判别指令可注入：缺省用内置记忆场景默认，构造期自定义串进 prompt。"""
+    mock = MockRerankModel(scores=[(-0.1, -3.0)])
+    monkeypatch.setattr(Reranker, "_new_model", lambda self, use_gpu: mock)
+    rr = Reranker(gguf, device="cpu", budget_ms=500)
+    assert rr._instruct == DEFAULT_INSTRUCT
+    rr.rerank("q", [("u1", "doc")])
+    assert f"<Instruct>: {DEFAULT_INSTRUCT}" in mock.prompts[-1]
+
+    mock2 = MockRerankModel(scores=[(-0.1, -3.0)])
+    monkeypatch.setattr(Reranker, "_new_model", lambda self, use_gpu: mock2)
+    rr2 = Reranker(gguf, device="cpu", budget_ms=500, instruct="custom judge line")
+    rr2.rerank("q", [("u1", "doc")])
+    assert "<Instruct>: custom judge line" in mock2.prompts[-1]
+
+
+def test_instruct_stored_without_model():
+    """None 路径（无模型不加载）也存 instruct——配置缝独立于可用性。"""
+    assert Reranker(None)._instruct == DEFAULT_INSTRUCT
+    assert Reranker(None, instruct="X")._instruct == "X"
 
 
 def test_rerank_order_by_yes_logit(monkeypatch, gguf):

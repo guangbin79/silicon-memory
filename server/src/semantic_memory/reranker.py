@@ -32,8 +32,10 @@ log = logging.getLogger("semantic_memory.reranker")
 MAX_DOC_CHARS: Final = 512  # 官方建议的文档截断长度（字符）
 RERANK_N_CTX: Final = 1024  # system+instruct+query+512字符文档 ≯400 token；logits_all 的 scores 矩阵=n_ctx×n_vocab（1024×151936×4B≈622MB）
 DEFAULT_INSTRUCT: Final = (
-    "Given a web search query, retrieve relevant passages that answer the query"
-)
+    "Given a query from a coding agent session, retrieve durable memories "
+    "(bugs with root causes, weighed decisions, reusable pitfalls, preferences) "
+    "relevant to the query"
+)  # 2026-11-29 记忆场景版（原 Qwen 官方网页搜索模板）；可经 MEMORY_RERANK_INSTRUCT 覆盖
 SYSTEM_PROMPT: Final = (
     "Judge whether the Document meets the requirements based on the Query and "
     'the Instruct provided. Note that the answer can only be "yes" or "no"'
@@ -72,12 +74,14 @@ class Reranker:
         device: str = "cuda",
         budget_ms: int = 500,
         slot: ModelSlot | None = None,
+        instruct: str = DEFAULT_INSTRUCT,
     ):
         self.prefer = device          # 用户意图：cuda|cpu
         self.device: str | None = None  # 实际运行设备：cuda|cpu|None
         self.budget_ms = budget_ms
         self._slot = slot if slot is not None else ModelSlot()
         self._gguf_path = Path(model_path) if model_path else None
+        self._instruct = instruct or DEFAULT_INSTRUCT  # 判别指令：构造期注入（空串回落默认）
         self._force_cpu = False       # 运行期 GPU 推理失败后置位（OOM 重建路径）
         self._yes_ids: tuple[int, ...] | None = None  # 判别 token id，首次打分前解析
         self._no_ids: tuple[int, ...] | None = None
@@ -195,7 +199,7 @@ class Reranker:
                     raise _BudgetExceeded
                 try:
                     # 仅推理纳入 GPU 重建边界：纯 Python 打分错误不应触发永久 CPU 降级
-                    resp = self._infer(model, format_prompt(DEFAULT_INSTRUCT, query, content))
+                    resp = self._infer(model, format_prompt(self._instruct, query, content))
                 except Exception as exc:
                     if self.device != "cuda":
                         raise
