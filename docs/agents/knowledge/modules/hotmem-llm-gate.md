@@ -21,7 +21,7 @@
 - **Id:** hotmem-llm-gate/llm-review-iron-rules
 - **Source:** d968c31
 - **规则:** ①verdict 非 drop 一律 keep（宁漏勿误）②模型不可用/解析失败 skip 不删（fail-open）③实删仅软删且 llm_apply 显式开启（daemon 恒 report-only，CLI --llm-apply 才实清）
-- **接线:** noise_sweep(store, distiller=None, llm_apply=False)；模型侧序号回判（uid 不进模型防长 hex 抄写失败），应用侧映射回 uid
+- **接线:** noise_sweep(store, distiller=None, llm_apply=False)；模型侧序号回判（uid 不进模型防长 hex 抄写失败），应用侧映射回 uid；**dream 接线（2026-11-29 部署裁定）**：dream 相位 4 以 `distiller＋llm_apply=apply` 调 noise_sweep——02:00 外部 cron `maintain --apply`→`dream --apply` 夜扫真删（与确定性噪声删除同一 apply 通道），白天 report-only 只出 verdict；standalone 夜扫 daemon 恒 report-only 不变
 
 ## Bug Experience
 

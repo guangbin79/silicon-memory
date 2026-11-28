@@ -401,9 +401,11 @@ def run_dream(store, cfg, distiller, embedder, apply: bool = False) -> dict:
         phases["purge"] = {"error": str(exc)}
         report["errors"].append({"phase": "purge", "error": str(exc)})
 
-    # 相位 4：噪声清扫（dry_run=not apply）
+    # 相位 4：噪声清扫（dry_run=not apply；llm_apply=apply——02:00 maintain --apply
+    # 夜扫真删，白天 report-only 只出 verdict；distiller 未配置/失败→skipped 零删）
     try:
-        phases["noise"] = noise_sweep(store, dry_run=not apply)
+        phases["noise"] = noise_sweep(store, dry_run=not apply, distiller=distiller,
+                                      llm_apply=apply)
     except Exception as exc:
         phases["noise"] = {"error": str(exc)}
         report["errors"].append({"phase": "noise", "error": str(exc)})

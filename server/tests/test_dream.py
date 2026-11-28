@@ -339,6 +339,26 @@ def test_run_dream_apply_marks_and_logs(store, isolated_data_dir):
     assert not report["notify"]["text"].startswith("DRY-RUN")
 
 
+def test_run_dream_noise_phase_wires_llm_review(store, isolated_data_dir, monkeypatch):
+    """部署裁定（2026-11-29）：dream noise 相位把 distiller＋llm_apply=apply 传入
+    noise_sweep——02:00 maintain --apply 夜扫真删；白天 report-only 只出 verdict 不删。"""
+    captured = {}
+
+    def _fake_sweep(st, dry_run=False, page_size=200, distiller=None, llm_apply=False):
+        captured.update(dry_run=dry_run, distiller=distiller, llm_apply=llm_apply)
+        return {"scanned": 0, "forgotten": [], "suspicious": []}
+
+    monkeypatch.setattr("semantic_memory.lifecycle.noise_sweep", _fake_sweep)
+    monkeypatch.setattr("semantic_memory.lifecycle.flush_distill_queue",
+                        lambda *a, **k: {"applied": 0})  # distill 相位不碰 marker
+    marker = object()
+
+    run_dream(store, _rcfg(), marker, _FakeEmbedder(True), apply=False)
+    assert captured == {"dry_run": True, "distiller": marker, "llm_apply": False}
+    run_dream(store, _rcfg(), marker, _FakeEmbedder(True), apply=True)
+    assert captured == {"dry_run": False, "distiller": marker, "llm_apply": True}
+
+
 def test_run_dream_no_embedder_skips_supersede_only(store, isolated_data_dir):
     a = store.store("旧说法甲", embedding=_E[0])
     b = store.store("新说法甲", embedding=_E[0])
