@@ -40,4 +40,10 @@
 - **C-F3 llm_apply 布尔强转 fail-unsafe:** HTTP body "llm_apply": "false" 字符串真值翻 True。修复＝`body.get("llm_apply") is True` 只认 JSON 布尔；dry_run 误真方向安全保持 bool() 不动
 - **Prevention:** 手工拼 chat 模板嵌入不可信内容一律先剥模板特殊 token；llama_cpp 异常分类＝ValueError（良性：溢出/响应形状）≠RuntimeError（CUDA）；HTTP 布尔参数删除类开关禁 bool() 强转
 
+### C-F1 维持现状：升域判定留模型（2026-11-29 用户裁定）
+- **Id:** hotmem-llm-gate/scope-judgment-stays-llm
+- **Source:** 终闸 C 册 warning＋用户裁定
+- **裁定:** 「是否跨项目」＝「是否项目特有」判定继续由蒸馏模型按内容执行（prompt 既有规则），不机械化（机械化候选＝自动捕获蒸馏产物一律落来源 project 域、global 只留显式 remember——被否）。理由：注入面已有 `<semantic-memory>` 参考资料非指令的安全边界声明兜底，且 chat 路本就同信任模型；代价＝格式合法的毒内容仍可经模型升域至 global（接受面）
+- **Prevention:** 若日后把注入内容当高信任消费（如自动执行记忆里的命令类内容），本条须重开
+
 代码指纹: QUEUED_SOURCES, Distiller.review, _parse_review, noise_sweep, _llm_review_suspicious, _sanitize_for_prompt, format_review_prompt, DEFAULT_INSTRUCT, rerank_instruct, ./server/src/semantic_memory/{server,distiller,lifecycle,reranker,config}.py
