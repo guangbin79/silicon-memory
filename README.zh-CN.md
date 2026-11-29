@@ -92,7 +92,7 @@ silicon-memory CLI — 面向 agent 的指令面（声明即用，装好即在 P
 
 **面向 agent 的 CLI（独立模式）。** CLI 不是别的壳的转发——agent 侧指令（skills / AGENTS.md）直接声明 `silicon-memory memory …` 与 `silicon-memory knowledge …`。部署方治理面（practice / policy / evolution / groom）有意不在本仓。
 
-**opencode 接线。** 安装器自动部署插件与 TUI（`server/integrations/opencode/memory.ts` 与 `silicon-memory-tui/` 目录 → `~/.config/opencode/plugins/` 实体拷贝；重跑 `./install.sh` 即刷新，或手动 `cp -rfp`）。插件独自交付钩子驱动的召回 / 注入 / 自动捕获（`MEMORY_PLUGIN_AUTOSTART=1` 时自动拉起服务）**与**原生 `memory_store` / `memory_recall` 工具，无需任何 MCP 注册。其他 harness：[server/integrations/](server/integrations/) 的钩子适配器。注入带质量门：`/recall` 过滤历史任务回执与低于阈值的重排分（`filter_stats` 计数丢弃），门不可评估（`gate_degraded`）或 GPU 熔断（`gpu_degraded`）时插件停止自动注入——手动召回不受影响。
+**opencode 接线。** 安装器自动部署插件与 TUI（`server/integrations/opencode/memory.ts` 与 `silicon-memory-tui/` 目录 → `~/.config/opencode/plugins/` 实体拷贝；重跑 `./install.sh` 即刷新，或手动 `cp -rfp`）。插件独自交付钩子驱动的召回 / 注入 / 自动捕获（`MEMORY_PLUGIN_AUTOSTART=1` 时自动拉起服务）**与**原生 `memory_store` / `memory_recall` 工具，无需任何 MCP 注册。其他 harness：**dsh**——worker 的 `cordis.worker.yml` insert 列表加一行（`- id: silicon-memory`、`name: <server/integrations/dsh/memory.ts 路径>`）；**pi**——设 `PI_EXTENSIONS=<server/integrations/pi/memory.ts 路径>`；其余钩子适配器（Claude Code / Kimi Code / Codex）在 [server/integrations/](server/integrations/)。dsh/pi 逐步接线（含 worker 容器内适配器文件可达性）见 [server/integrations/README.md](server/integrations/README.md#wiring-steps-dsh--pi)。注入带质量门：`/recall` 过滤历史任务回执与低于阈值的重排分（`filter_stats` 计数丢弃），门不可评估（`gate_degraded`）或 GPU 熔断（`gpu_degraded`）时插件停止自动注入——手动召回不受影响。
 
 ## 核心能力
 
@@ -164,7 +164,7 @@ rm -rf ~/.config/opencode/plugins/silicon-memory-tui   # 装了 TUI 面板的话
 
 **没有 GPU / 没有模型？** 没有模型 → 纯 BM25 运行并明确告知。配置了模型但无 CUDA（或空闲显存低于嵌入器预估×1.2）→ 服务拒绝启动，原因（需多少/剩多少 MiB）写入 discovery file（`*.server.json`）、日志与插件/TUI。嵌入器装得下而重排器装不下时，重排自动关闭（RRF 序直出）。之后把 GGUF 模型放进 `<SM_DATA_DIR>/models/`，跑一次 `semantic-memory backfill` 为存量条目补向量。
 
-**支持哪些 harness？** opencode v2 有进程内插件（全自动）。Claude Code 与 Kimi Code 在 [server/integrations/](server/integrations/) 有钩子适配器；任何有生命周期钩子的 harness 都能接"钩子事件 → curl localhost:8765"。CLI 与两个文件层从第一天起就与 harness 无关。
+**支持哪些 harness？** opencode v2 有进程内插件（全自动）。dsh 与 pi 各一条接线——`cordis.worker.yml` insert 一行 / `PI_EXTENSIONS` 一个 env（步骤见 [server/integrations/README.md](server/integrations/README.md)）；Claude Code 与 Kimi Code 在 [server/integrations/](server/integrations/) 有钩子适配器；任何有生命周期钩子的 harness 都能接"钩子事件 → curl localhost:8765"。CLI 与两个文件层从第一天起就与 harness 无关。
 
 **我的记忆去了哪？** 哪也不去。服务只绑 localhost，模型跑在你机器上，无云、无遥测。可选的云整合通道（默认关）只向你自己配置的端点发送预过滤的近重复集合，且只收回元数据操作计划——云端生成的内容永不入库。
 
