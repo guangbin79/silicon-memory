@@ -1,5 +1,7 @@
-// pi 适配器接线测试（bun test）——事件载荷 fixture 逐字段取探针报告实测形状
-// （docs/probe/memory-hooks-dsh-pi.md §2：pi 1.7.0，run /tmp/opencode/f217/pi-run）。
+// pi 适配器接线测试（bun test）——事件载荷 fixture 形状基线＝探针报告
+// docs/probe/memory-hooks-dsh-pi.md §2 已载形状（pi 1.7.0）＋原始 JSONL
+// （/tmp/opencode/f217/pi-run）与 @earendil-works 包类型实测形状（报告截引未载的
+// 内层字段）。
 // 四象限锚：注入（before_agent_start 头＋context 重挂）/ 捕获（message_end＋turn_end
 // 边干边落）/ uid 去重（回合级：查询不变不重发，块仍逐调用重挂——pi 注入不持久）/
 // fail-open（不可达静默）。
@@ -181,6 +183,20 @@ describe("注入：before_agent_start 回合级头＋context 逐调用重挂（�
 
     // 遥测：harness=pi、hook=before_agent_start（回合级注入上报）
     expect(calls.some((c) => c.url.endsWith("/inject/report") && c.body.harness === "pi" && c.body.hook === "before_agent_start")).toBe(true)
+  })
+
+  test("畸形载荷（messages 缺席/非数组）＋已有缓存块 → undefined 原样透传（不整替对话——评审环 B-W1 回归锚）", async () => {
+    const sid = freshSid()
+    const { handlers, pi } = mockPi()
+    piAdapter(pi)
+    stubFetch((url, body) => (url.endsWith("/recall") ? { hits: body.limit >= 20 ? [] : [{ uid: "u1", kind: "fact", content: "块内容", project: "fixture-proj" }] } : {}))
+    const ctx = ctxOf(sid)
+    await handlers["before_agent_start"](beforeAgentStart("先缓存一个召回块的用户回合提问。"), ctx)
+    const r1 = await handlers["context"](contextEvent([userMessage("先缓存一个召回块的用户回合提问。")]), ctx)
+    expect(r1?.messages).toHaveLength(2) // 正常路径先确认缓存块在位
+    expect(await handlers["context"]({ type: "context" }, ctx)).toBeUndefined()
+    expect(await handlers["context"]({ type: "context", messages: "not-an-array" }, ctx)).toBeUndefined()
+    expect(await handlers["context"]({ type: "context", messages: null }, ctx)).toBeUndefined()
   })
 
   test("回合前 context（无缓存块）→ undefined 原样透传", async () => {

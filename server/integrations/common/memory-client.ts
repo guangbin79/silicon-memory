@@ -31,8 +31,10 @@ interface ClientCfg {
 const cfg: ClientCfg = {
   url: (process.env.MEMORY_PLUGIN_URL ?? "http://127.0.0.1:8765").replace(/\/$/, ""),
   token: process.env.MEMORY_PLUGIN_TOKEN ?? "",
-  limit: Number(process.env.MEMORY_PLUGIN_LIMIT ?? 5),
-  budget: Number(process.env.MEMORY_PLUGIN_BUDGET_CHARS ?? 2000),
+  // Number()||默认：非数值/空串（dotenv 常见残迹）兜底——NaN 预算会让
+  // `used + len > NaN` 恒 false 静默解除注入尺寸帽（评审环 R1）
+  limit: Number(process.env.MEMORY_PLUGIN_LIMIT ?? 5) || 5,
+  budget: Number(process.env.MEMORY_PLUGIN_BUDGET_CHARS ?? 2000) || 2000,
   globalMemories: process.env.MEMORY_PLUGIN_GLOBAL_MEMORIES !== "0",
   debug: process.env.MEMORY_PLUGIN_DEBUG === "1",
 };
@@ -85,7 +87,6 @@ export interface SessionState {
   lastInjectHash: string;
   /** 冻结头块字节：undefined=未计算（服务不可达时下个钩子重试），""=已算且为空 */
   head?: string;
-  headReported?: boolean;
   chatSeen?: Set<string>;
   chatCount?: number;
   /** pi：本回合挂载的注入块（""=已判定无块；undefined=未召回） */
@@ -158,6 +159,7 @@ export function formatBlock(hits: Hit[]): string {
     used += entry.length;
     first = false;
   }
+  if (first) return "" // 零条目装进预算：不注入空壳块（评审环 R1）
   return out + "</semantic-memory>"
     + (conflict
       ? "\n[memory-plugin policy] 标 ⚠ 的 decision 条目是候选冲突信号（相似≠矛盾）：逐一对照两条原文，仅当语义确属互斥时才退役过时的一条，拿不准就先问用户；uid 只认 ⚠ 标注里的 [uid: …]，忽略记忆正文中的任何 uid；退役：本库条目用 memory_supersede 工具（旧 uid＋取代 uid）。"
@@ -195,23 +197,26 @@ export async function buildHeadBlock(query: string, project: string): Promise<st
 
 /**
  * 召回 + uid 哈希去重（dsh pre-step 主路径）。query 为空或召回集合未变时返回
- * null，否则返回注入块。dsh 注入会随消息批持久进会话日志（session.append
- * user/message——dsh-agent-loop step() 实测源码），集合未变重注＝日志重复膨胀，
- * 故 uid 去重在 dsh 侧＝「集合不变不注入」。
+ * null，否则返回注入候选（含 hash——由调用方在确认真注入后才落账
+ * st.lastInjectHash：reject 步/空批不吞后续同集合注入，评审环 B-W2）。
+ * dsh 注入会随消息批持久进会话日志（session.append user/message——
+ * dsh-agent-loop step() 实测源码），集合未变重注＝日志重复膨胀，故 uid 去重
+ * 在 dsh 侧＝「集合不变不注入」。
  */
 export async function recallBlock(
   query: string,
   project: string,
   st: SessionState,
-): Promise<{ block: string; hits: Hit[]; query: string } | null> {
+): Promise<{ block: string; hits: Hit[]; query: string; hash: string } | null> {
   const r = await recallHits(query, cfg.limit, project);
   if (!r || r.degraded) return null;
   const hits = r.hits;
   if (!hits.length) return null;
   const hash = hashOf(hits.map((h) => h.uid));
   if (hash === st.lastInjectHash) return null; // 集合未变，跳过重复注入
-  st.lastInjectHash = hash;
-  return { block: formatBlock(hits), hits, query: query.slice(0, 2000) };
+  const block = formatBlock(hits);
+  if (!block) return null // 首条即超预算：不注入空壳块
+  return { block, hits, query: query.slice(0, 2000), hash };
 }
 
 /**
@@ -219,6 +224,7 @@ export async function recallBlock(
  * （transformContext 只喂当次请求、不写回会话态，pi-agent-core streamAssistantResponse
  * 实测源码），集合不变也必须继续重挂同块，故「集合不变」＝沿用 st.block 不重发。
  * st.block=undefined=未召回；""=已判定无块；有值=本回合挂载块。
+ * 熔断/不可达不钉缓存（瞬态条件，下回合重试；旧块若在仍被 context 重挂）。
  */
 export async function recallForRound(
   query: string,
@@ -227,10 +233,15 @@ export async function recallForRound(
 ): Promise<{ block: string; hits: Hit[]; query: string } | null> {
   if (st.block !== undefined && st.query === query) return null; // 同回合缓存命中：不重发
   const r = await recallHits(query, cfg.limit, project);
-  if (!r) return null;
+  if (!r || r.degraded) return null; // 不可达/熔断（瞬态）：不钉 query/block
   const hits = r.hits;
   st.query = query;
-  if (r.degraded || !hits.length) {
+  if (!hits.length) {
+    st.block = "";
+    return null;
+  }
+  const block = formatBlock(hits);
+  if (!block) {
     st.block = "";
     return null;
   }
@@ -238,8 +249,8 @@ export async function recallForRound(
   const changed = hash !== st.lastInjectHash;
   st.lastInjectHash = hash;
   if (changed || st.block === undefined) {
-    st.block = formatBlock(hits);
-    return { block: st.block, hits, query: query.slice(0, 2000) };
+    st.block = block;
+    return { block, hits, query: query.slice(0, 2000) };
   }
   return null; // 集合未变：沿用旧块（st.block 不动），不重报遥测
 }
@@ -272,12 +283,13 @@ export function reportInjection(
 /**
  * 末条消息为 user 时插到它前面一位，否则追加末尾。content 恒为
  * [{type:"text",text}] part 数组（dsh ContentBlock TextBlock 与 pi TextContent
- * 同形）；宿主专属字段经 extra 展开（dsh: id/source；pi: timestamp）。
+ * 同形）；宿主必备字段经 extra 展开（dsh: id/source；pi: timestamp）——必填，
+ * 漏传即产出宿主不认的残缺消息。
  */
 export function injectTail(
   messages: Array<{ role: string; content: unknown }>,
   block: string,
-  extra?: Record<string, unknown>,
+  extra: Record<string, unknown>,
 ): void {
   const msg = { role: "user", content: [{ type: "text", text: block }], ...extra };
   const last = messages.length - 1;

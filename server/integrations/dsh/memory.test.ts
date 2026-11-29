@@ -1,5 +1,7 @@
-// dsh 适配器接线测试（bun test）——事件载荷 fixture 逐字段取探针报告实测形状
-// （docs/probe/memory-hooks-dsh-pi.md §1：dsh 0.2.2-rc.5，run /tmp/opencode/f217/dsh-run）。
+// dsh 适配器接线测试（bun test）——事件载荷 fixture 形状基线＝探针报告
+// docs/probe/memory-hooks-dsh-pi.md §1 已载形状（dsh 0.2.2-rc.5）＋原始 JSONL
+// （/tmp/opencode/f217/dsh-run）与 @deepseek-ai 包类型实测形状（报告截引未载的
+// 内层 data 字段）。
 // 四象限锚：注入（pre-step next() 组合）/ 捕获（session/event 攒批＋flush 落盘）/
 // uid 去重（集合不变不重注——dsh 注入持久进日志）/ fail-open（不可达静默）。
 // 跑法：cd server/integrations/dsh && bun test（或仓根 bun test server/integrations/）
@@ -140,7 +142,7 @@ describe("注入：agent/pre-step waterfall（next() 先行再改其结果批）
     expect(res.messages).toHaveLength(1) // 只有 runtime-context，未注入
   })
 
-  test("core 续体 kind=reject → 拒步决策原样透传（不向拒步批注入）", async () => {
+  test("core 续体 kind=reject → 拒步决策原样透传（不向拒步批注入；不落去重账）", async () => {
     const sid = freshSid()
     const { handlers, ctx } = mockCtx()
     apply(ctx)
@@ -148,6 +150,29 @@ describe("注入：agent/pre-step waterfall（next() 先行再改其结果批）
     const reject = { kind: "reject", reason: "blocked" }
     const res = await handlers["agent/pre-step"](preStep([userMessage("查询文本足够长的用户消息内容")], sid), () => Promise.resolve(reject))
     expect(res).toBe(reject)
+  })
+
+  test("reject 步不吞后续同集合注入（hash 仅注入后落账——评审环 B-W2 回归锚）", async () => {
+    const sid = freshSid()
+    const { handlers, ctx } = mockCtx()
+    apply(ctx)
+    stubFetch(() => ({ hits: hitsFor("记忆丁") }))
+    const q = [userMessage("被拒步的用户提问文本足够长")]
+    const reject = { kind: "reject", reason: "blocked" }
+    await handlers["agent/pre-step"](preStep(q, sid), () => Promise.resolve(reject))
+    // 步2：同集合 enter——仍注入（步1未把集合落为已注入）
+    const r2 = await handlers["agent/pre-step"](preStep(q, sid), () => Promise.resolve(nextResult(q)))
+    expect(r2.messages).toHaveLength(3)
+  })
+
+  test("首条命中即超预算 → 不注入空壳块（零条目装进预算返回空）", async () => {
+    const sid = freshSid()
+    const { handlers, ctx } = mockCtx()
+    apply(ctx)
+    stubFetch(() => ({ hits: [{ uid: "u-big", kind: "fact", content: "x".repeat(2100), project: "fixture-proj" }] }))
+    const q = [userMessage("超预算命中的用户提问文本足够长")]
+    const res = await handlers["agent/pre-step"](preStep(q, sid), () => Promise.resolve(nextResult(q)))
+    expect(res.messages).toHaveLength(2) // 空壳块不注入
   })
 })
 

@@ -30,8 +30,8 @@
  * - 类型：本地面结构类型（只注本消费面，不 import pi 包运行时值）。
  */
 import {
-  buildHeadBlock, captureChat, captureRemember, captureToolResult, injectTail,
-  partsText, projectOf, recallForRound, reportInjection,
+  buildHeadBlock, captureChat, captureRemember, captureToolResult, debugLog,
+  injectTail, partsText, projectOf, recallForRound, reportInjection,
   resetSession, sanitizeQuery, stateOf,
 } from "../common/memory-client.ts"
 
@@ -56,7 +56,8 @@ export default function (pi: PiApi): void {
     return sid ?? "default"
   }
 
-  // 生命周期：会话启动/重载/切换——重置注入状态（强制重新召回挂载）
+  // 生命周期：会话启动/重载/切换——无条件重置注入状态（含 resume：安全向，
+  // 代价一次重召回；reload/new 对齐 opencode compaction 重置语义）
   pi.on("session_start", (_ev: any, ctx: PiCtx) => {
     try {
       resetSession(sidOf(ctx))
@@ -86,7 +87,8 @@ export default function (pi: PiApi): void {
         return { systemPrompt: ev.systemPrompt + header }
       }
       return undefined
-    } catch {
+    } catch (e) {
+      debugLog(`before_agent_start fail-open: ${e instanceof Error ? e.message : String(e)}`)
       return undefined // fail-open：回合照常启动
     }
   })
@@ -94,7 +96,10 @@ export default function (pi: PiApi): void {
   // 逐 LLM 调用：重挂回合缓存块（不持久——见文件头；只增不删）
   pi.on("context", async (ev: any, ctx: PiCtx) => {
     try {
-      const msgs = Array.isArray(ev?.messages) ? ev.messages : []
+      // 畸形载荷（messages 缺席/非数组）必须原样透传：注入进空数组会以
+      // {messages:[仅注入块]} 替换整轮对话（评审环 B-W1——防御分支方向修正）
+      const msgs = ev?.messages
+      if (!Array.isArray(msgs)) return undefined
       const st = stateOf(sidOf(ctx))
       if (typeof st.block !== "string" || !st.block) return undefined
       injectTail(msgs, st.block, { timestamp: Date.now() })
