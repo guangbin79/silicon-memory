@@ -34,6 +34,7 @@ cases:
     - evals/cases/pc-query.yaml
     - evals/cases/pc-lint.yaml
     - evals/cases/pc-ingest-feedback.yaml
+    - evals/cases/pc-ingest-conflict.yaml
   defaults:
     timeout_seconds: 420
     max_turns: 15
