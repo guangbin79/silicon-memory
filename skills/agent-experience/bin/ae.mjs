@@ -590,9 +590,18 @@ function releaseSyncLock(l) {
 
 // ---- 锁心跳：持锁面（30s sync 预算）超过等待方 10s 陈旧抢占阈值，须持续续 mtime 防活锁被抢占（互斥铁律）。
 //      心跳走 detached 子进程——setInterval 在主线程会被 spawnSync 整体阻塞（12s push 期间零触发，实测），
-//      只有独立进程能跨过同步 git 调用续锁；持有者死亡/正常结束即 kill 心跳，陈旧抢占照常回收 ----
+//      只有独立进程能跨过同步 git 调用续锁。子进程 /proc 探活父进程（SIGKILL/OOM 杀持有者后 finally 不跑，
+//      心跳必须随父亡，否则锁永鲜活、陈旧抢占自愈被净回归——C 册实证）＋300s 寿命硬帽兜底 zombie 父。
+//      '--' 分隔防 - 开头 store 路径被 node 当 CLI option 解析（spawn 静默失败→互斥静默失效）。----
+const LOCK_HEARTBEAT_SRC = `const fs=require('node:fs');
+const pp='/proc/'+process.argv[2];
+const t=setInterval(()=>{ let alive=true; try{fs.statSync(pp)}catch{alive=false}
+  if(!alive)process.exit();
+  try{const d=new Date();fs.utimesSync(process.argv[1],d,d)}catch{}},5000);
+setTimeout(()=>process.exit(),300000);`;
+
 function holdLockAlive(lockPath, fn) {
-  const hb = spawn(process.execPath, ['-e', `const fs=require('node:fs');const t=setInterval(()=>{try{const d=new Date();fs.utimesSync(process.argv[1],d,d)}catch{}},5000);`, lockPath], { detached: true, stdio: 'ignore' });
+  const hb = spawn(process.execPath, ['-e', LOCK_HEARTBEAT_SRC, '--', lockPath, String(process.pid)], { detached: true, stdio: 'ignore' });
   hb.on('error', () => {}); // 心跳失能降级为裸持锁（与改动前等价），不传染主流程
   hb.unref();
   try { return fn(); } finally { hb.kill(); }
@@ -1322,6 +1331,43 @@ function cmdSelfcheck() {
       for (let i = 0; i < 150 && !hbDone; i++) { if ((readOk(hbOut) ?? '').includes('"mode"')) hbDone = true; else Atomics.wait(new Int32Array(sab1), 0, 0, 200); } // ≤30s 硬帽，子进程事件不可靠（Atomics.wait 饥饿）改轮询产物文件
       ok(lockAge < 3000, 'sync r1: 持锁心跳续 mtime（6s 时锁龄 <3s，活锁不被 10s 陈旧阈值抢占）');
       ok(hbDone && (readOk(hbOut) ?? '').includes('"mode":"synced"') && !fs.existsSync(path.join(lh2.A, '.capture.lock')), 'sync r1: 慢 push 12s 持锁全程后 synced 且锁释放');
+      // ---- R2 修复回归（终闸 C 册 finding 1：孤儿心跳→锁自愈净回归）----
+      // 探活夹具须用独立 watcher 子进程：本进程 Atomics.wait 轮询期间事件循环不泵（victim 不被 reap 成永久
+      // zombie，/proc 恒真，心跳测不出随父亡——实测 30s 满帽），真异步 watcher 才能收尸并观察锁龄破阈值。
+      const lp2 = path.join(fixture, 'sync-orphan-lock');
+      const watcherSrc = `import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+const [lockPath, hbSrc, verdictPath] = process.argv.slice(2);
+const victimSrc = \`const fs=require('node:fs');const {spawn}=require('node:child_process');
+fs.writeFileSync(process.argv[1],'x');
+spawn(process.execPath,['-e',process.argv[2],'--',process.argv[1],String(process.pid)],{detached:true,stdio:'ignore'}).on('error',()=>{}).unref();
+setTimeout(()=>process.kill(process.pid,'SIGKILL'),300);\`;
+const out = fs.openSync(verdictPath + '.log', 'a');
+const victim = spawn(process.execPath, ['-e', victimSrc, '--', lockPath, hbSrc], { stdio: ['ignore', out, out] });
+victim.on('exit', () => {});
+fs.closeSync(out);
+let okFlag = false;
+const t0 = Date.now();
+while (Date.now() - t0 < 30000) {
+  await new Promise((r) => setTimeout(r, 200));
+  try { if (Date.now() - fs.statSync(lockPath).mtimeMs > 10000) { okFlag = true; break; } } catch {}
+}
+fs.writeFileSync(verdictPath, okFlag ? 'PASS\\n' : 'FAIL\\n');
+`;
+      const watcherFile = path.join(fixture, 'sync-orphan-watcher.mjs');
+      fs.writeFileSync(watcherFile, watcherSrc);
+      const orphanVerdict = path.join(fixture, 'sync-orphan-verdict.txt');
+      const wFd = fs.openSync(orphanVerdict + '.log', 'a');
+      const watcher = spawn(process.execPath, [watcherFile, lp2, LOCK_HEARTBEAT_SRC, orphanVerdict], { stdio: ['ignore', wFd, wFd] });
+      watcher.on('exit', () => {});
+      fs.closeSync(wFd);
+      const sab2 = new SharedArrayBuffer(4);
+      let orphanOk = false;
+      for (let i = 0; i < 175 && !orphanOk; i++) { // ≤35s 帽：watcher 裁决文件落 PASS ＝ 父 SIGKILL 后锁龄破 10s 陈旧阈值（心跳随父亡）
+        if ((readOk(orphanVerdict) ?? '') === 'PASS\n') orphanOk = true;
+        else Atomics.wait(new Int32Array(sab2), 0, 0, 200);
+      }
+      ok(orphanOk, 'sync r2: 父死 SIGKILL 后心跳随父亡（锁 10s 后恢复陈旧可抢占自愈，不孤儿）');
       if (savedGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = savedGlobal;
     }
 
