@@ -483,6 +483,44 @@ function cmdIndexCheck(store) {
   return { rc: 1, out: drift.join('\n') + '\n' };
 }
 
+// ---- syncStore：store 与远端机械收敛（pull --rebase --autostash → push；capture 落盘 commit 后自动调用，
+//      `sync` 子命令显式调用同一逻辑）。守卫链不满足 → skipped（store 零接触）；任何失败降级 local-only
+//      纯本地——永不抛出、永不阻塞 capture（调用方 try/catch 双保险）。冲突机械策略见 resolveSyncConflict。
+//      deadline 只在 rebase 发起前/push 前检查——rebase 一旦开始必须走完（完成或 abort），不留半截。----
+// verdict: {mode:'synced'|'local-only'|'skipped', reason?, pushed:boolean}
+//   synced＝pull+push 均成；skipped＝守卫链（no-git/sm-sync-off/no-upstream/detached）；local-only＝尝试过但降级
+function syncStore(store, opts = {}) {
+  const verdict = (mode, reason, pushed = false) => ({ mode, ...(reason ? { reason } : {}), pushed });
+  try {
+    let real = store;
+    try { real = fs.realpathSync(store); } catch {} // 软链 store 归一（gitCommitStore 同款，symlink 绝对路径 git 视为仓外）
+    if (!fs.existsSync(path.join(real, '.git'))) return verdict('skipped', 'no-git');
+    if (process.env.SM_SYNC === 'off') return verdict('skipped', 'sm-sync-off');
+    const git = (args, extra = {}) => spawnSync('git', ['-C', real, ...args], { encoding: 'utf8', ...extra });
+    if ((git(['rev-parse', '--abbrev-ref', 'HEAD']).stdout || '').trim() === 'HEAD') return verdict('skipped', 'detached'); // 先于 upstream——detached 态 @{u} 解析必失败，后置则此守卫不可达
+    if (git(['rev-parse', '--abbrev-ref', '@{u}']).status !== 0) return verdict('skipped', 'no-upstream');
+    const expired = () => opts.deadline !== undefined && Date.now() > opts.deadline;
+    const user = os.userInfo().username;
+    const ident = ['-c', `user.name=${user}`, '-c', `user.email=${user}@localhost`]; // rebase/autostash 落提交需 identity（gitCommitStore 同款）
+    for (let attempt = 0; ; attempt++) {
+      if (expired()) return verdict('local-only', 'deadline');
+      if (git([...ident, 'pull', '--rebase', '--autostash']).status !== 0) return verdict('local-only', 'pull-failed'); // Task 2 冲突策略接管
+      if (expired()) return verdict('local-only', 'deadline');
+      if (git(['push', '--quiet']).status === 0) return verdict('synced', null, true);
+      if (attempt >= 1) return verdict('local-only', 'push-race'); // 恰重试一轮（pull --rebase → push），再败放弃
+    }
+  } catch {
+    return verdict('local-only', 'error');
+  }
+}
+
+// ---- 显式 sync 子命令：verdict 单行 JSON → stderr（synced/skipped rc0、local-only rc1；
+//      Task 3 起与并发 capture 同 .capture.lock 互斥）----
+function cmdSync(store) {
+  const v = syncStore(store, { deadline: Date.now() + 30000 });
+  return { rc: v.mode === 'local-only' ? 1 : 0, err: JSON.stringify(v) + '\n' };
+}
+
 // ---- selfcheck：临时夹具 store 断言 validate/dedup/index 各 happy+failure 路径（含一条 legacy 无 summary 行）----
 function cmdSelfcheck() {
   let pass = 0, fail = 0;
@@ -992,6 +1030,83 @@ function cmdSelfcheck() {
     ok(!experienceHits(fixture, 'dma-buf').some((h) => h.file.endsWith('aaaa.md')), 'query: superseded 条目默认滤除');
     ok(!experienceHits(fixture, 'legacy').some((h) => h.file.endsWith('bbbb.md')), 'query: promoted 条目默认滤除');
     ok(cmdValidate(path.join(expDir, '20260101-090000-aaaa.md')).rc === 0, 'validate: 标记后仍过（新键单行平面）');
+
+    // ---- syncStore（capture 自动同步，ag-db8fdb）：双 clone 夹具——origin bare + A/B 两侧 ----
+    {
+      const mkLab = () => {
+        const lab = path.join(fixture, `sync-lab-${crypto.randomBytes(3).toString('hex')}`);
+        fs.mkdirSync(lab);
+        const g = (dir, args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+        const origin = path.join(lab, 'origin.git');
+        const A = path.join(lab, 'A');
+        const B = path.join(lab, 'B');
+        spawnSync('git', ['init', '--quiet', '--bare', origin], { stdio: 'ignore' });
+        spawnSync('git', ['clone', '--quiet', origin, A], { stdio: 'ignore' });
+        g(A, ['config', 'user.name', 't']);
+        g(A, ['config', 'user.email', 't@t.t']);
+        const expMd = (id, project = 'SyncLab') => ['---', `id: ${id}`, 'created_at: 2026-01-01', 'type: debug', `project: ${project}`, 'summary: sync fixture record', 'tags: sync', 'status: draft', 'schema_version: 1', '---', '# sync fixture', ''].join('\n');
+        const commitAll = (dir, msg) => { g(dir, ['add', '-A']); g(dir, ['commit', '--quiet', '-m', msg]); };
+        fs.mkdirSync(path.join(A, 'experiences'));
+        fs.writeFileSync(path.join(A, 'experiences', '20260101-090000-aaaa.md'), expMd('20260101-090000-aaaa'));
+        fs.writeFileSync(path.join(A, 'INDEX.md'), [...INDEX_HEADER, '20260101-090000-aaaa | 2026-01-01 | debug | SyncLab | sync fixture record | sync'].join('\n') + '\n');
+        commitAll(A, 'seed');
+        g(A, ['push', '--quiet', '-u', 'origin', 'HEAD']);
+        spawnSync('git', ['clone', '--quiet', origin, B], { stdio: 'ignore' });
+        g(B, ['config', 'user.name', 't']);
+        g(B, ['config', 'user.email', 't@t.t']);
+        const BR = (g(A, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout || '').trim();
+        const indexRows = (dir) => (readOk(path.join(dir, 'INDEX.md')) ?? '').split('\n').filter((l) => /^20/.test(l));
+        return { lab, g, A, B, BR, expMd, commitAll, indexRows };
+      };
+      const savedGlobal = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = '/dev/null'; // 屏蔽真机全局 git 配置（评测夹具确定性，沿 union rule 夹具范式）
+      // guard 链：非 git store
+      const nogit = path.join(fixture, 'sync-nogit');
+      fs.mkdirSync(nogit);
+      let v = syncStore(nogit);
+      ok(v.mode === 'skipped' && v.reason === 'no-git' && v.pushed === false, 'sync guard: 非 git store → skipped no-git');
+      // guard 链：无 upstream
+      const nou = path.join(fixture, 'sync-nou');
+      spawnSync('git', ['init', '--quiet', nou], { stdio: 'ignore' });
+      spawnSync('git', ['-C', nou, 'config', 'user.name', 't'], { stdio: 'ignore' });
+      spawnSync('git', ['-C', nou, 'config', 'user.email', 't@t.t'], { stdio: 'ignore' });
+      fs.writeFileSync(path.join(nou, 'x.md'), 'x\n');
+      spawnSync('git', ['-C', nou, 'add', '-A'], { stdio: 'ignore' });
+      spawnSync('git', ['-C', nou, 'commit', '--quiet', '-m', 'x'], { stdio: 'ignore' });
+      v = syncStore(nou);
+      ok(v.mode === 'skipped' && v.reason === 'no-upstream', 'sync guard: 无 upstream → skipped');
+      const l1 = mkLab();
+      // guard 链：SM_SYNC=off
+      const savedSync = process.env.SM_SYNC;
+      process.env.SM_SYNC = 'off';
+      v = syncStore(l1.A);
+      ok(v.mode === 'skipped' && v.reason === 'sm-sync-off', 'sync guard: SM_SYNC=off → skipped');
+      if (savedSync === undefined) delete process.env.SM_SYNC; else process.env.SM_SYNC = savedSync;
+      // guard 链：detached HEAD
+      l1.g(l1.A, ['checkout', '--quiet', '--detach', 'HEAD']);
+      v = syncStore(l1.A);
+      ok(v.mode === 'skipped' && v.reason === 'detached', 'sync guard: detached HEAD → skipped');
+      l1.g(l1.A, ['checkout', '--quiet', l1.BR]);
+      // 无冲突快路径：对端直 commit 推 origin（experiences+INDEX 行追加在 aaaa 之后）；A 本地领先
+      //（INDEX 行插在 aaaa 之前——两侧落不同 hunk 干净合并，INDEX 与 experiences 集合保持 regen 一致）
+      fs.writeFileSync(path.join(l1.B, 'experiences', '20270101-090500-bbbb.md'), l1.expMd('20270101-090500-bbbb'));
+      fs.writeFileSync(path.join(l1.B, 'INDEX.md'), [...INDEX_HEADER, '20260101-090000-aaaa | 2026-01-01 | debug | SyncLab | sync fixture record | sync', '20270101-090500-bbbb | 2026-01-01 | debug | SyncLab | sync fixture record | sync'].join('\n') + '\n');
+      l1.commitAll(l1.B, 'peer capture commit');
+      l1.g(l1.B, ['push', '--quiet', 'origin', l1.BR]);
+      fs.writeFileSync(path.join(l1.A, 'experiences', '20250101-091000-cccc.md'), l1.expMd('20250101-091000-cccc'));
+      fs.writeFileSync(path.join(l1.A, 'INDEX.md'), [...INDEX_HEADER, '20250101-091000-cccc | 2026-01-01 | debug | SyncLab | sync fixture record | sync', '20260101-090000-aaaa | 2026-01-01 | debug | SyncLab | sync fixture record | sync'].join('\n') + '\n');
+      l1.commitAll(l1.A, 'local ahead');
+      v = syncStore(l1.A);
+      const logS = l1.g(l1.A, ['log', '--format=%s', l1.BR]).stdout || '';
+      ok(v.mode === 'synced' && v.pushed === true, 'sync fast path: 双侧推进 → synced pushed:true');
+      ok(logS.includes('peer capture commit') && logS.includes('local ahead'), 'sync fast path: A HEAD 含双方提交');
+      ok(!/^<{7}|^>{7}/m.test(l1.g(l1.A, ['log', '-p']).stdout || ''), 'sync fast path: log 无冲突标记');
+      ok(cmdIndexCheck(l1.A).rc === 0, 'sync fast path: index --check 恒绿');
+      ok((l1.g(l1.A, ['status', '--porcelain']).stdout || '').trim() === '', 'sync fast path: 同步后 store 全净');
+      ok(usage().includes('  sync '), 'sync CLI: usage 文本含 sync 子命令');
+      if (savedGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = savedGlobal;
+    }
+
     // id
     r = cmdId();
     ok(r.rc === 0 && ID_RE.test(r.out.trim()), 'id: 输出匹配 YYYYMMDD-HHMMSS-<4hex>');
@@ -1427,6 +1542,7 @@ function usage() {
     '  promote <id> --to <语义页引用>  升华闭环标记：promoted_to（查询默认滤除，不删除）',
     '  validate <file>          frontmatter 契约检查，逐发现输出 {code,subject,evidence,supportedFixes}（干净 rc0）',
     '  index --check            重生成 INDEX.md 与盘上 diff（一致 rc0／漂移 rc1 并打印漂移行）',
+    '  sync                     store 与远端机械收敛：pull --rebase＋机械冲突策略＋push（capture 落盘后自动调用同一逻辑），verdict JSON → stderr',
     '  cards                    被动审呈批卡（stdout-only 只读；events = AE_EVENTS_PATH > <repo-root>/.skill-evolution/events.md）',
     '  score                    e-thresholds v0 确定性评分（stdout-only 只读；per-skill helped/counter/机会分母＋reuses 全域＋events 行数；两跑逐字节一致）',
     '  verify-anchors [--sample <0..1>]  skill-uses anchors 抽查（dotfiles-sha＝git cat-file -e；foreign 标 unverifiable-locally；violation 即 rc1）',
@@ -1481,6 +1597,9 @@ function main(argv) {
     case 'index':
       if (rest[0] !== '--check') return { rc: 2, out: 'index: 仅支持 index --check\n' + usage() };
       return cmdIndexCheck(store);
+    case 'sync':
+      if (rest.length) return { rc: 2, out: 'sync: 无参数（目标 store 用 --store 指定）\n' + usage() };
+      return cmdSync(store);
     case 'cards': return cmdCards(store, resolveEventsPath());
     case 'score': return cmdScore(store, resolveEventsPath());
     case 'verify-anchors': {
