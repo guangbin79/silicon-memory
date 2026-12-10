@@ -59,7 +59,7 @@ Update path: `git pull && ./install.sh` — the CLI and skills are symlinks into
 | Global experience (episodic) | raw task experience, portable across projects | configured at install (default `~/.agent-experiences`) | agent-experience skill + `memory capture` |
 | Shared semantic memory (hot) | cross-session recall & automatic injection | configured at install (default `~/.silicon-memory-hotmem`) | semantic-memory service (SQLite + BM25 + vectors + distillation) |
 
-Facts flow uphill: raw experience is captured automatically, gets distilled into typed facts, and the ones worth keeping as conclusions are **promoted** into the project's knowledge pages — `promote` marks the path, `knowledge ingest` is the LLM process that writes the page.
+Facts flow uphill: raw experience is captured automatically, gets distilled into typed facts, and the ones worth keeping as conclusions are **promoted** into the project's knowledge pages — `promote` marks the path, `knowledge ingest` is the LLM process that writes the page. When several hosts share one experience store over git, `capture` mechanically converges with the remote after each commit (pull --rebase + mechanical conflict strategy + push; any failure degrades to local-only and never blocks capture) — `memory sync <store>` runs the same logic on demand.
 
 ## Where It Sits
 
