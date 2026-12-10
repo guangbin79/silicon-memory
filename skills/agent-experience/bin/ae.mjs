@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 // store 解析链：--store 旗标（main 内解析，最高优先） > AE_EXP_STORE env >
@@ -302,7 +302,7 @@ function cmdCapture(store, draftPath, forceNew = false) {
     gitCommitStore(store, id); // 锁内提交：脏面即落即净（随后的锁内 auto-sync 接管收敛）
     let syncErr = '';
     try {
-      const sv = syncStore(store, { deadline: Date.now() + 30000 });
+      const sv = holdLockAlive(lockPath, () => syncStore(store, { deadline: Date.now() + 30000 }));
       if (sv.mode !== 'skipped') syncErr = `sync: ${sv.mode}${sv.reason ? ' ' + sv.reason : ''}\n`; // skipped（no-git/无 upstream/off/detached）静默
     } catch { syncErr = 'sync: local-only error\n'; } // 解耦铁律：sync 任何异常不改 capture exit code
     return { rc: 0, out: `${id}\n${target}\n`, ...(syncErr ? { err: syncErr } : {}) };
@@ -501,7 +501,15 @@ function syncStore(store, opts = {}) {
     try { real = fs.realpathSync(store); } catch {} // 软链 store 归一（gitCommitStore 同款，symlink 绝对路径 git 视为仓外）
     if (!fs.existsSync(path.join(real, '.git'))) return verdict('skipped', 'no-git');
     if (process.env.SM_SYNC === 'off') return verdict('skipped', 'sm-sync-off');
-    const git = (args, extra = {}) => spawnSync('git', ['-C', real, ...args], { encoding: 'utf8', ...extra });
+    const git = (args, extra = {}) => {
+      const { env, ...rest } = extra;
+      return spawnSync('git', ['-C', real, ...args], {
+        encoding: 'utf8',
+        timeout: 30000, // 单调用硬帽——deadline 只查调用间隙，凭据提示/网络悬挂不得拖垮 capture（沿仓内 spawnSync git timeout 范式）
+        ...rest,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(env ?? {}) }, // 凭据提示直接开 /dev/tty 绕过管道，须显式关死
+      });
+    };
     if ((git(['rev-parse', '--abbrev-ref', 'HEAD']).stdout || '').trim() === 'HEAD') return verdict('skipped', 'detached'); // 先于 upstream——detached 态 @{u} 解析必失败，后置则此守卫不可达
     if (git(['rev-parse', '--abbrev-ref', '@{u}']).status !== 0) return verdict('skipped', 'no-upstream');
     const expired = () => opts.deadline !== undefined && Date.now() > opts.deadline;
@@ -535,14 +543,16 @@ function resolveSyncConflict(real, git, ident) {
   const only = (p) => unmerged.length === 1 && unmerged[0] === p;
   if (!only('INDEX.md') && !only('reuses.md')) { git(['rebase', '--abort']); return 'aborted'; }
   const file = only('INDEX.md') ? 'INDEX.md' : 'reuses.md';
-  if (file === 'INDEX.md') {
-    fs.writeFileSync(path.join(real, 'INDEX.md'), regenerateIndex(real)); // 双方 experiences 文件已进工作树，重建即并集
-  } else {
-    const keep = (readOk(path.join(real, 'reuses.md')) ?? '').split('\n')
-      .filter((l) => l && !/^(<{7}|={7}|>{7})/.test(l));
-    fs.writeFileSync(path.join(real, 'reuses.md'), [...new Set(keep)].sort().join('\n') + '\n'); // '#' 头注恒先于日期行
-  }
-  const cont = () => git([...ident, 'rebase', '--continue'], { env: { ...process.env, GIT_EDITOR: 'true' } });
+  try {
+    if (file === 'INDEX.md') {
+      fs.writeFileSync(path.join(real, 'INDEX.md'), regenerateIndex(real)); // 双方 experiences 文件已进工作树，重建即并集
+    } else {
+      const keep = (readOk(path.join(real, 'reuses.md')) ?? '').split('\n')
+        .filter((l) => l && !/^(<{7}|={7}|>{7})/.test(l));
+      fs.writeFileSync(path.join(real, 'reuses.md'), [...new Set(keep)].sort().join('\n') + '\n'); // '#' 头注恒先于日期行
+    }
+  } catch { git(['rebase', '--abort']); return 'aborted'; } // 写入段失败（EACCES/ENOSPC/regen 遇畸形条目）也须 abort 还原——rebase 半截残留会让后续 sync 被 detached 守卫永久静默跳过
+  const cont = () => git([...ident, 'rebase', '--continue'], { env: { GIT_EDITOR: 'true' } });
   if (git(['add', file]).status !== 0 || cont().status !== 0) { git(['rebase', '--abort']); return 'aborted'; }
   return 'resolved';
 }
@@ -578,6 +588,16 @@ function releaseSyncLock(l) {
   try { fs.closeSync(l.fd); } catch {}
 }
 
+// ---- 锁心跳：持锁面（30s sync 预算）超过等待方 10s 陈旧抢占阈值，须持续续 mtime 防活锁被抢占（互斥铁律）。
+//      心跳走 detached 子进程——setInterval 在主线程会被 spawnSync 整体阻塞（12s push 期间零触发，实测），
+//      只有独立进程能跨过同步 git 调用续锁；持有者死亡/正常结束即 kill 心跳，陈旧抢占照常回收 ----
+function holdLockAlive(lockPath, fn) {
+  const hb = spawn(process.execPath, ['-e', `const fs=require('node:fs');const t=setInterval(()=>{try{const d=new Date();fs.utimesSync(process.argv[1],d,d)}catch{}},5000);`, lockPath], { detached: true, stdio: 'ignore' });
+  hb.on('error', () => {}); // 心跳失能降级为裸持锁（与改动前等价），不传染主流程
+  hb.unref();
+  try { return fn(); } finally { hb.kill(); }
+}
+
 // ---- 显式 sync 子命令：与并发 capture 同 .capture.lock 互斥；verdict 单行 JSON → stdout
 //      （verify 管道 2>/dev/null | grep 消费 stdout，故 verdict 走 out 而非 err）；synced/skipped rc0、local-only rc1 ----
 function cmdSync(store) {
@@ -585,7 +605,7 @@ function cmdSync(store) {
   try { fs.mkdirSync(store, { recursive: true }); lock = acquireSyncLock(store); } catch {}
   if (!lock) return { rc: 1, out: `${JSON.stringify({ mode: 'local-only', reason: 'lock-busy', pushed: false })}\n` };
   try {
-    const v = syncStore(store, { deadline: Date.now() + 30000 });
+    const v = holdLockAlive(lock.lockPath, () => syncStore(store, { deadline: Date.now() + 30000 }));
     return { rc: v.mode === 'local-only' ? 1 : 0, out: `${JSON.stringify(v)}\n` };
   } finally { releaseSyncLock(lock); }
 }
@@ -1272,6 +1292,36 @@ function cmdSelfcheck() {
       fs.writeFileSync(busyFile, 'x');
       const lockV = JSON.parse(cmdSync(busyFile).out);
       ok(lockV.mode === 'local-only' && lockV.reason === 'lock-busy', 'sync lock: 锁不可用 → lock-busy 降级');
+      // ---- R1 修复回归（终闸 B 册 finding 1/2）----
+      const lw = mkLab();
+      fs.appendFileSync(path.join(lw.B, 'INDEX.md'), `${row('20270101-090500-bbbb')}\n`);
+      fs.writeFileSync(path.join(lw.B, 'experiences', '20270101-090500-bbbb.md'), lw.expMd('20270101-090500-bbbb'));
+      lw.commitAll(lw.B, 'B index row 2'); lw.g(lw.B, ['push', '--quiet', 'origin', lw.BR]);
+      fs.mkdirSync(path.join(lw.A, 'experiences', '20260101-090100-zz99.md')); // git 看不见的目录条目 → regen parseFile(null) 必炸
+      fs.appendFileSync(path.join(lw.A, 'INDEX.md'), `${row('20250101-091000-cccc')}\n`);
+      lw.commitAll(lw.A, 'A index row 2');
+      const lwHead = (lw.g(lw.A, ['rev-parse', 'HEAD']).stdout || '').trim();
+      v = syncStore(lw.A);
+      ok(v.mode === 'local-only' && v.reason === 'conflict', 'sync r1: regen 写入段炸 → abort local-only（异常不再穿透留半截）');
+      ok(!fs.existsSync(path.join(lw.A, '.git', 'rebase-merge')), 'sync r1: 无 rebase 残留（detached 静默死亡链已断）');
+      ok(((lw.g(lw.A, ['rev-parse', 'HEAD']).stdout || '').trim()) === lwHead, 'sync r1: 原 HEAD 不变');
+      const lh2 = mkLab();
+      const hdir2 = path.join(lh2.lab, 'hooks2');
+      fs.mkdirSync(hdir2, { recursive: true });
+      fs.writeFileSync(path.join(hdir2, 'pre-push'), '#!/bin/sh\nsleep 12\nexit 0\n'); // 慢 push 持锁 12s > 10s 陈旧阈值
+      fs.chmodSync(path.join(hdir2, 'pre-push'), 0o755);
+      lh2.g(lh2.A, ['config', 'core.hooksPath', hdir2]);
+      const hbOut = path.join(fixture, 'sync-heartbeat-out.json');
+      const hbFd = fs.openSync(hbOut, 'w');
+      spawn(process.execPath, [path.resolve(fileURLToPath(import.meta.url)), 'sync', '--store', lh2.A], { stdio: ['ignore', hbFd, hbFd] });
+      fs.closeSync(hbFd);
+      const sab1 = new SharedArrayBuffer(4);
+      Atomics.wait(new Int32Array(sab1), 0, 0, 6000);
+      const lockAge = Date.now() - fs.statSync(path.join(lh2.A, '.capture.lock')).mtimeMs;
+      let hbDone = false;
+      for (let i = 0; i < 150 && !hbDone; i++) { if ((readOk(hbOut) ?? '').includes('"mode"')) hbDone = true; else Atomics.wait(new Int32Array(sab1), 0, 0, 200); } // ≤30s 硬帽，子进程事件不可靠（Atomics.wait 饥饿）改轮询产物文件
+      ok(lockAge < 3000, 'sync r1: 持锁心跳续 mtime（6s 时锁龄 <3s，活锁不被 10s 陈旧阈值抢占）');
+      ok(hbDone && (readOk(hbOut) ?? '').includes('"mode":"synced"') && !fs.existsSync(path.join(lh2.A, '.capture.lock')), 'sync r1: 慢 push 12s 持锁全程后 synced 且锁释放');
       if (savedGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = savedGlobal;
     }
 
