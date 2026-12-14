@@ -63,6 +63,16 @@ fi
 #     （轮子是本地资产，非 PyPI 发布物）；缺 CUDA 库则从旧 venv 抄；都没有→BM25 降级
 if [ -x "$R/server/venv/bin/python" ]; then
   if ! "$R/server/venv/bin/python" -c 'import llama_cpp' 2>/dev/null; then
+    # 后装场景借用：apply-edit-mcp 先装物理持有 CUDA 轮子（.gpu-venv）→ symlink 借用即跳过补装
+    # （对称所有者-借用者模型：先装者持有、后装者借用；下方既有轮子补装路径逐字未动，缩进保持原级）
+    BL=$(ls -d "$HOME"/apply-edit-mcp/.gpu-venv/lib/python3.*/site-packages/llama_cpp 2>/dev/null | head -1 || true)
+    BSP=$(ls -d "$R"/server/venv/lib/python3.*/site-packages 2>/dev/null | head -1 || true)
+    if [ -n "$BL" ] && [ -e "$BL" ] && [ -n "$BSP" ] && ln -sfn "$BL" "$BSP/llama_cpp" 2>/dev/null \
+       && "$R/server/venv/bin/python" -c 'import llama_cpp' 2>/dev/null; then
+      echo "install: llama_cpp 借用自 apply-edit-mcp .gpu-venv（先装者持有/后装者借用；自装轮子缓存 ~/.local/backups/）"
+    else
+      # 借用未过 import 复验→摘链再走轮子（防 uv/cp 穿透 symlink 写进所有者 venv）
+      [ -n "$BSP" ] && rm -f "$BSP/llama_cpp" 2>/dev/null || true
     WS=$(ls "$HOME"/.local/backups/llama_cpp_python-0.3.35-py3-none-*.whl 2>/dev/null | head -1 || true)
     SP=$(ls -d "$R"/server/venv/lib/python3.*/site-packages 2>/dev/null | head -1)
     OLDLL="$HOME/semantic-memory/venv/lib/python3.12/site-packages/llama_cpp/lib"
@@ -76,6 +86,7 @@ if [ -x "$R/server/venv/bin/python" ]; then
     else
       echo "install: llama-cpp 缺失且本地 CUDA 轮子不在（~/.local/backups/）——向量通道降级 BM25（补齐见 README）" >&2
     fi
+    fi # 借用 if 收口（借用成功则已跳过轮子补装）
   fi
 fi
 

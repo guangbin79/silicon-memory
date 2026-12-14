@@ -38,6 +38,8 @@ git clone https://github.com/guangbin79/silicon-memory && cd silicon-memory
 - `~/.config/opencode/skills/{agent-experience,project-compound,unified-memory}`——skill 软链
 - shell rc 补一行 `MEMORY_DATA_DIR` export（已有则零写入）
 
+CUDA 轮子共享：兄弟检出遵循对称所有者-借用者约定——先装者物理持有 `llama_cpp` CUDA 轮子，后装者 symlink 借用（如借自 `~/apply-edit-mcp/.gpu-venv`）而非重装；自装兜底走本地轮子缓存 `~/.local/backups/`。
+
 然后照常跟会话说话：
 
 | 你说 | 会发生什么 |

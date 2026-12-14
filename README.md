@@ -40,6 +40,8 @@ The installer is idempotent (re-run any time, zero side effects) and leaves:
 - `~/.config/opencode/skills/{agent-experience,project-compound,unified-memory}` — skill symlinks
 - one `MEMORY_DATA_DIR` export appended to your shell rc (skipped if already present)
 
+CUDA wheel sharing: sibling installs follow a symmetric owner-borrower convention — whoever installs first physically holds the `llama_cpp` CUDA wheel, later installs borrow it by symlink (e.g. from `~/apply-edit-mcp/.gpu-venv`) instead of reinstalling; self-install falls back to the local wheel cache at `~/.local/backups/`.
+
 Now just talk to your session as usual:
 
 | You say | What happens |
