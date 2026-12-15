@@ -22,6 +22,7 @@ import logging
 import math
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -1203,6 +1204,82 @@ _KNOWN_COMMANDS = frozenset({
 })
 
 
+# ---------------- dream worker 隔离（ag-1b5d40 SIGABRT 回归修复） ----------------
+# 根因（2026-12-15 02:00 实证）：GGML abort（SIGABRT）是 Python 层不可捕获的进程死
+# （gpu_breaker 模块注释同判例）——dream CLI 单进程内嵌 GGML 推理，一次 abort 报废
+# 全部四相位：dream 日志缺失、last_apply_ts 停摆（apply 两晚静默），且 rcnull 只剩
+# 截断的 gdb 线程清单不可辨。触发条件：02:00 daemon 三模型驻留（server.log
+# free=1366MiB）→ CLI GPU 路径 ValueError 退 CPU → CPU 解码期 GGML abort。
+# 修复＝崩溃不静默、降级不崩：GGML 推理放 worker 子进程，worker 死于信号 →
+# 编排面显式 stderr 报错＋BM25-only 降级重跑（README 明示 BM25-only 合法形态）。
+
+_DREAM_WORKER_FLAG = "--dream-worker"
+
+# 降级重跑的模型三空串：config opt() 既有语义「env 空串＝显式禁用」，零新增配置面
+_DREAM_DEGRADE_ENV = {
+    "MEMORY_MODEL_PATH": "",
+    "MEMORY_RERANK_MODEL": "",
+    "MEMORY_DISTILL_MODEL": "",
+}
+
+
+def _dream_ggml_configured() -> bool:
+    """GGUF 任一模型在场＝dream 存在 GGML 崩溃面（值得 worker 隔离）；BM25-only 内联零变化。"""
+    init_core()
+    return bool(getattr(embedder, "available", False)
+                or getattr(distiller, "available", False))
+
+
+def _spawn_dream_worker(args: list[str],
+                        extra_env: dict | None = None) -> subprocess.CompletedProcess:
+    """同解释器子进程跑 dream 本体：stdout=单行报告 JSON，stderr=日志面。"""
+    env = {**os.environ, **(extra_env or {})}
+    return subprocess.run(
+        [sys.executable, "-m", "semantic_memory", "dream", *args, _DREAM_WORKER_FLAG],
+        capture_output=True, text=True, env=env)
+
+
+def _dream_report(args: list[str]) -> dict:
+    init_core()
+    return run_dream(store, cfg, distiller, embedder, apply="--apply" in args)
+
+
+def _cmd_dream(args: list[str]) -> dict:
+    if _DREAM_WORKER_FLAG in args:
+        init_core()
+        # 测试注入钩子：仅 worker 分支且 GGML 在场时模拟 abort 家族进程死
+        # （真 GGML abort 无法在 pytest 进程内断言）。shortcut: 钩子是注入面非
+        # 崩溃复现器，upgrade: 真机复现崩溃后换成真触发器
+        if (os.environ.get("MEMORY_DREAM_FAULT") == "sigabrt"
+                and (getattr(embedder, "available", False)
+                     or getattr(distiller, "available", False))):
+            os.kill(os.getpid(), signal.SIGABRT)
+        return _dream_report(args)
+    if not _dream_ggml_configured():
+        return _dream_report(args)  # BM25-only：无 GGML 崩溃面，维持旧内联路径
+    r = _spawn_dream_worker(args)
+    if r.returncode == 0 and r.stdout.strip():
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    if r.returncode > 0:
+        sys.stderr.write(r.stderr or "")  # worker Python 异常照旧外显（rc 透传）
+        raise SystemExit(r.returncode)
+    # 信号死（GGML abort 家族）：显式报错（A4：不再 rcnull 静默）＋降级重跑
+    sys.stderr.write(
+        f"dream worker killed by signal {-r.returncode}（GGML abort 家族，进程级不可捕获）"
+        f"——降级 BM25-only 重跑\nworker stderr:\n{r.stderr or ''}")
+    r2 = _spawn_dream_worker(args, extra_env=_DREAM_DEGRADE_ENV)
+    if r2.returncode != 0 or not r2.stdout.strip():
+        sys.stderr.write(r2.stderr or "")
+        rc = r2.returncode
+        raise SystemExit(abs(rc) if rc < 0 else (rc or 1))  # 信号死码归一为正数
+    report = json.loads(r2.stdout.strip().splitlines()[-1])
+    report["status"] = "degraded"
+    report["errors"].append(
+        {"phase": "worker",
+         "error": f"GGML worker 被信号 {-r.returncode} 杀死——已降级 BM25-only 重跑完成"})
+    return report
+
+
 def _setup_logging() -> None:
     """stderr 之外强制落盘：autostart spawn 用 stdio:"ignore" 丢弃 stderr——
     熔断原因等诊断信息必须进文件，否则熔断不可诊断（2026-10-22 实证 16h 盲态）。"""
@@ -1266,8 +1343,7 @@ def main() -> None:
                                      llm_apply="--llm-apply" in args), ensure_ascii=False))
         return
     if cmd == "dream":  # 做梦（groom 定时调用）：缺省 report-only，--apply 落写
-        print(json.dumps(run_dream(store, cfg, distiller, embedder,
-                                   apply="--apply" in args), ensure_ascii=False))
+        print(json.dumps(_cmd_dream(args), ensure_ascii=False))
         return
     if cmd == "supersede":  # 人工温层退役入口（cloud.Consolidator 同款 UPDATE）
         raise SystemExit(_cmd_supersede(args[1:]))
