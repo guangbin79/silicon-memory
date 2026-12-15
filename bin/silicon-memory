@@ -17,7 +17,7 @@ usage() {
   cat << 'HELP'
 silicon-memory — 统一记忆 CLI
 
-Memory:      silicon-memory memory {capture|id|query|supersede|promote|validate|index|cards|score|verify|lint <store>}
+Memory:      silicon-memory memory {capture|id|query|supersede|promote|validate|index|cards|score|verify|sync|lint <store>}
 Knowledge:   silicon-memory knowledge {query|ingest|lint}
 Lifecycle:   silicon-memory {load|settle|maintain|promote|retire}（统一记忆根命令控制面，见 skills/unified-memory/references/lifecycle.md；maintain 热层车厢委托 dream 引擎＝semantic-memory dream）
 
@@ -45,8 +45,9 @@ case "$cmd" in
       cards)    exec node "$AE" cards "$@" ;;
       score)    exec node "$AE" score "$@" ;;
       verify)   exec node "$AE" verify-anchors "$@" ;;
+      sync)     exec node "$AE" sync "$@" ;;
       lint)     exec bash "$R/lint/lint.sh" "$@" ;;
-      *) echo "usage: silicon-memory memory {capture|id|query|supersede|promote|validate|index|cards|score|verify|lint <store>}" >&2; exit 2 ;;
+      *) echo "usage: silicon-memory memory {capture|id|query|supersede|promote|validate|index|cards|score|verify|sync|lint <store>}" >&2; exit 2 ;;
     esac ;;
   knowledge)
     sub="${1:-help}"
