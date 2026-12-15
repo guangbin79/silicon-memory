@@ -43,6 +43,7 @@ export function SidebarMemory(props: { context: Plugin.Context; sessionID: strin
   const [rows, setRows] = createSignal<Inj[]>([])
   const [degraded, setDegraded] = createSignal<string | null>(null)
   const [online, setOnline] = createSignal<boolean | null>(null)
+  const [offlineSince, setOfflineSince] = createSignal<number | null>(null) // 断开起点：展示断开时长
   const [refused, setRefused] = createSignal<string | null>(null)
   const [rowsOk, setRowsOk] = createSignal(false) // 零态前提：injections 拉取成功——health 探活≠数据可读
   const theme = props.context.theme
@@ -54,13 +55,16 @@ export function SidebarMemory(props: { context: Plugin.Context; sessionID: strin
         const hd = await h.json()
         setDegraded(hd.gpu_degraded ?? null)
         setOnline(true)
+        setOfflineSince(null)
         setRefused(null)
       } else {
+        if (online() !== false) setOfflineSince(Date.now())
         setOnline(false)
         setRefused(await refusalReason())
       }
     } catch {
-      setOnline(false) /* 服务离线：保持旧态，下轮再试（rows/degraded 不动） */
+      if (online() !== false) setOfflineSince(Date.now())
+      setOnline(false) /* 服务离线：rows/degraded 保持旧态，断开态显性呈现（下方 banner），下轮再试 */
       setRefused(await refusalReason())
     }
     try {
@@ -106,6 +110,17 @@ export function SidebarMemory(props: { context: Plugin.Context; sessionID: strin
             <text fg={theme.text.muted}>{why()}</text>
           </box>
         )}
+      </Show>
+      {/* 崩溃/假死（online=false 且无拒启原因）：旧版静默保持旧态——2026-12-11~14 daemon HTTP 面阻塞
+          4 天无人可见的教训（判例 20261215-095555-8703），断开必须显性呈现 */}
+      <Show when={online() === false && !refused()}>
+        <box>
+          <text fg={theme.text.base}><b>⚠ semantic-memory 断开异常</b></text>
+          <text fg={theme.text.muted}>
+            HTTP 面不可达{offlineSince() ? ` · 已断开 ${rel(Math.floor(offlineSince() / 1000))}` : ""}
+            · 召回/settle 静默失败中；恢复：systemctl --user start semantic-memory.service
+          </text>
+        </box>
       </Show>
       {/* 熔断期：仅在线展示；离线时 degraded 为旧态残留，拒启原因更新鲜 */}
       <Show when={online() !== false && degraded()}>
