@@ -8,6 +8,8 @@
 
 面向编码 agent 的统一记忆层。一个安装器为你的会话接好**三层记忆**——全局经验库（episodic）、项目知识库（semantic，随仓版本化）、共享语义记忆热服务——外加一个面向 agent 的统一 CLI。**数据原地不动**：安装只"接管/指向"，不迁移、不转换。
 
+> **Super Agent 三支柱**：本仓为「记忆」支柱（存算分离，记忆/状态层）。另两根：[opencode-agora](https://github.com/guangbin79/opencode-agora)（**编排**）· [coding-gates](https://github.com/guangbin79/coding-gates)（**纪律**）。协同：记忆指导决策、纪律产出验收、编排串全程。
+
 ```text
 你：    "记住：这个仓库发版前必须过 req-check"
 记忆：   └─ 存为 decision——调用返回那一刻即可被检索
