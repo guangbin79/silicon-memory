@@ -10,6 +10,8 @@
 
 > **Super Agent 三支柱**：本仓为「记忆」支柱（存算分离，记忆/状态层）。另两根：[opencode-agora](https://github.com/guangbin79/opencode-agora)（**编排**）· [coding-gates](https://github.com/guangbin79/coding-gates)（**纪律**）。协同：记忆指导决策、纪律产出验收、编排串全程。
 
+![Super Agent 三支柱架构](docs/img/super-agent-pillars.png)
+
 ```text
 你：    "记住：这个仓库发版前必须过 req-check"
 记忆：   └─ 存为 decision——调用返回那一刻即可被检索

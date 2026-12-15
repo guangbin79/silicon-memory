@@ -10,6 +10,8 @@ Unified memory for coding agents. One installer wires **three memory layers** in
 
 > **Super Agent pillars**: this repo is the **memory** pillar (store/compute separation, the memory/state layer). The other two: [opencode-agora](https://github.com/guangbin79/opencode-agora) (**orchestration**) · [coding-gates](https://github.com/guangbin79/coding-gates) (**discipline**). Synergy: memory feeds decisions, discipline produces acceptance, orchestration strings the loop.
 
+![Super Agent pillars architecture](docs/img/super-agent-pillars.png)
+
 ```text
 You:    "Remember: this repo requires req-check before any release"
 memory:  └─ stored as a decision — keyword-searchable the moment it returns
