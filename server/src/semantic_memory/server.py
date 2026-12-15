@@ -1302,6 +1302,8 @@ def _cmd_dream(args: list[str]) -> dict:
             crash = (f"worker 被信号 {-r.returncode} 杀死（GGML abort 家族，进程级不可捕获）"
                      if r.returncode < 0 else
                      f"worker rc=0 但报告 stdout 违约（空/非 JSON）")
+            if r.returncode >= 0 and r.stderr:  # 契约违约路径也留 worker 诊断（A4 可辨性）
+                sys.stderr.write(f"worker stderr tail:\n{r.stderr[-2000:]}\n")
     except subprocess.TimeoutExpired as exc:
         crash = f"worker 挂死超时（{_worker_timeout_s()}s）"
         sys.stderr.write(f"{crash}\nworker stderr tail:\n{(exc.stderr or '')[-2000:]}\n")
@@ -1315,7 +1317,8 @@ def _cmd_dream(args: list[str]) -> dict:
     except subprocess.TimeoutExpired:
         report = None
     if report is None:
-        raise SystemExit(1)  # 降级重跑仍未取得报告：显式失败（crash 已留痕 stderr）
+        sys.stderr.write("BM25-only 降级重跑也未取得报告——显式失败\n")  # A4：重跑结局可辨
+        raise SystemExit(1)
     report["status"] = "degraded"
     report["errors"].append(
         {"phase": "worker", "error": f"{crash}——已降级 BM25-only 重跑完成"})

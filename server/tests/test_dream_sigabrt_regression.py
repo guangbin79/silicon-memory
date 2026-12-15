@@ -62,6 +62,22 @@ def test_bm25_only_inline_never_hits_fault_hook(tmp_path):
     assert not any(e.get("phase") == "worker" for e in report["errors"])
 
 
+def test_worker_success_passes_report_through(tmp_path):
+    """worker 成功管道回归（A 册 F1）：GGML 在场→worker 跑完→报告原样透传 status=ok。
+
+    假桩模型文件只满足 available 旗标；空库＋无蒸馏配置下 worker 全程惰性
+    不触真模型加载，四相位照常完成。
+    """
+    fake = tmp_path / "fake.gguf"
+    fake.write_bytes(b"")
+    r = _run_dream_cli(tmp_path / "data", model_path=str(fake), fault=False)
+    assert r.returncode == 0, f"rc={r.returncode}\nstderr={r.stderr[-3000:]}"
+    report = json.loads(r.stdout.strip().splitlines()[-1])
+    assert report["status"] == "ok", report["status"]
+    assert not any(e.get("phase") == "worker" for e in report["errors"])
+    assert set(report["phases"]) == {"supersede", "distill", "purge", "noise"}
+
+
 def test_degrade_env_disables_all_model_paths(tmp_path, monkeypatch):
     """降级契约：三空串 env → model_path/distill_model 全 None（BM25-only 形态）。"""
     for k, v in _DEGRADE_ENV.items():
