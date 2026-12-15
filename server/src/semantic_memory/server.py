@@ -1247,9 +1247,21 @@ def _spawn_dream_worker(args: list[str],
     pkg_root = str(Path(__file__).resolve().parent.parent)
     env["PYTHONPATH"] = (f"{pkg_root}{os.pathsep}{env['PYTHONPATH']}"
                          if env.get("PYTHONPATH") else pkg_root)
+    # errors="replace"：worker stderr 生产者是 llama.cpp C 层，可写任意字节——
+    # 默认 strict 解码在父进程抛 UnicodeDecodeError，先于 rc 判定击穿整条降级链
+    # （终闸 B 册 F1 探针实证）。replace 后违约字节就地显形，信号死路径照常走。
     return subprocess.run(
         [sys.executable, "-m", "semantic_memory", "dream", *args, _DREAM_WORKER_FLAG],
-        capture_output=True, text=True, env=env, timeout=_worker_timeout_s())
+        capture_output=True, text=True, env=env, timeout=_worker_timeout_s(),
+        errors="replace", check=False)
+
+
+def _stderr_tail(raw) -> str:
+    """超时异常携带的 stderr 兼容面：POSIX 3.12 TimeoutExpired.stderr 是 bytes
+    或 None（终闸 B 册 F2 探针实证）——bytes 按容错解码，尾部 2000 字符。"""
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    return (raw or "")[-2000:]
 
 
 def _worker_timeout_s() -> int:
@@ -1282,9 +1294,14 @@ def _cmd_dream(args: list[str]) -> dict:
         # 测试注入钩子：仅 worker 分支且 GGML 在场时模拟 abort 家族进程死
         # （真 GGML abort 无法在 pytest 进程内断言）。shortcut: 钩子是注入面非
         # 崩溃复现器，upgrade: 真机复现崩溃后换成真触发器
-        if (os.environ.get("MEMORY_DREAM_FAULT") == "sigabrt"
+        fault = os.environ.get("MEMORY_DREAM_FAULT")
+        if (fault in ("sigabrt", "dirty-abort")
                 and (getattr(embedder, "available", False)
                      or getattr(distiller, "available", False))):
+            if fault == "dirty-abort":
+                # C 层脏字节模拟（终闸 B 册 F1）：llama.cpp 日志可写任意 UTF-8 非法字节
+                sys.stderr.buffer.write(b"\xff\xfe dirty ggml log \xff\n")
+                sys.stderr.buffer.flush()
             os.kill(os.getpid(), signal.SIGABRT)
         return _dream_report(args)
     if not _dream_ggml_configured():
@@ -1306,7 +1323,10 @@ def _cmd_dream(args: list[str]) -> dict:
                 sys.stderr.write(f"worker stderr tail:\n{r.stderr[-2000:]}\n")
     except subprocess.TimeoutExpired as exc:
         crash = f"worker 挂死超时（{_worker_timeout_s()}s）"
-        sys.stderr.write(f"{crash}\nworker stderr tail:\n{(exc.stderr or '')[-2000:]}\n")
+        sys.stderr.write(f"{crash}\nworker stderr tail:\n{_stderr_tail(exc.stderr)}\n")
+    except OSError as exc:  # spawn/fork 失败同走降级（低压内存正是 02:00 事故语境）
+        crash = f"worker spawn/通信失败（OSError: {exc}）"
+        sys.stderr.write(f"{crash}\n")
     if report is not None:
         return report
     # 信号死/挂死/契约违约：显式报错（A4：不再 rcnull 静默）＋BM25-only 降级重跑
@@ -1314,7 +1334,7 @@ def _cmd_dream(args: list[str]) -> dict:
     try:
         report = _worker_report(
             _spawn_dream_worker(worker_args, extra_env=_DREAM_DEGRADE_ENV))
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OSError):
         report = None
     if report is None:
         sys.stderr.write("BM25-only 降级重跑也未取得报告——显式失败\n")  # A4：重跑结局可辨

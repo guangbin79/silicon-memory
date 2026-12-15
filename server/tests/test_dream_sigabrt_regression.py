@@ -31,8 +31,8 @@ def _run_dream_cli(data_dir: Path, model_path: str | None, fault: bool):
         "MEMORY_NOISE_PREFIXES": "[agora]",
     }
     env["MEMORY_MODEL_PATH"] = str(model_path) if model_path else ""
-    if fault:
-        env["MEMORY_DREAM_FAULT"] = "sigabrt"
+    if fault:  # bool=True＝sigabrt 快捷；字符串＝注入钩子变体（dirty-abort）
+        env["MEMORY_DREAM_FAULT"] = fault if isinstance(fault, str) else "sigabrt"
     return subprocess.run(
         [sys.executable, "-m", "semantic_memory", "dream", "--apply"],
         capture_output=True, text=True, env=env, timeout=120, check=False)
@@ -122,3 +122,29 @@ def test_worker_timeout_env_override(monkeypatch):
     assert _worker_timeout_s() == _DREAM_WORKER_TIMEOUT_S
     monkeypatch.delenv("MEMORY_DREAM_WORKER_TIMEOUT")
     assert _worker_timeout_s() == _DREAM_WORKER_TIMEOUT_S
+
+
+def test_dirty_stderr_abort_still_degrades(tmp_path):
+    """B 册 F1 回归：worker stderr 脏 UTF-8＋SIGABRT——父面解码不炸、降级照常完成。
+
+    subprocess text 模式 strict 解码会在父进程抛 UnicodeDecodeError（先于 rc
+    判定发生）击穿整条降级链；errors="replace" 后脏字节就地显形、信号死照常路由。
+    """
+    fake = tmp_path / "fake.gguf"
+    fake.write_bytes(b"")
+    r = _run_dream_cli(tmp_path / "data", model_path=str(fake), fault="dirty-abort")
+    assert r.returncode == 0, f"rc={r.returncode}\nstderr={r.stderr[-3000:]}"
+    report = json.loads(r.stdout.strip().splitlines()[-1])
+    assert report["status"] == "degraded", report["status"]
+    assert any(e.get("phase") == "worker" for e in report["errors"])
+    assert "降级 BM25-only 重跑" in r.stderr
+
+
+def test_stderr_tail_bytes_none_str():
+    """B 册 F2：超时 stderr 兼容面——bytes 容错解码、None 空串、str 原样、截 2000。"""
+    from semantic_memory.server import _stderr_tail
+
+    assert _stderr_tail(None) == ""
+    assert _stderr_tail(b"\xffab") == "\ufffdab"
+    assert _stderr_tail("ok") == "ok"
+    assert len(_stderr_tail("x" * 3000)) == 2000
