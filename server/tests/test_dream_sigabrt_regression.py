@@ -74,3 +74,35 @@ def test_degrade_env_disables_all_model_paths(tmp_path, monkeypatch):
     assert cfg.model_path is None
     assert cfg.distill_model is None
     assert cfg.rerank_model is None
+
+
+def test_worker_report_contract():
+    """stdout 报告契约：违约（非零 rc/空 stdout/坏 JSON/非 dict）一律 None——
+    编排面把 None 路由进显式报错＋降级，不得裸抛 JSONDecodeError（ocr R1 #4）。"""
+    import subprocess as sp
+
+    from semantic_memory.server import _worker_report
+
+    def fake(rc, out):
+        return sp.CompletedProcess(args=[], returncode=rc, stdout=out, stderr="")
+
+    ok = {"status": "ok", "errors": []}
+    assert _worker_report(fake(0, json.dumps(ok) + "\n")) == ok
+    assert _worker_report(fake(0, "noise\n" + json.dumps(ok))) == ok  # 尾行取报
+    assert _worker_report(fake(0, "")) is None          # 空 stdout
+    assert _worker_report(fake(0, "not-json")) is None  # 坏 JSON
+    assert _worker_report(fake(0, '"str"')) is None     # 非 dict
+    assert _worker_report(fake(-6, "")) is None         # 信号死
+    assert _worker_report(fake(1, "")) is None          # Python 异常 rc
+
+
+def test_worker_timeout_env_override(monkeypatch):
+    """挂死上限 env 可调：合法数字生效，非法/缺省回落 4h 常量。"""
+    from semantic_memory.server import _DREAM_WORKER_TIMEOUT_S, _worker_timeout_s
+
+    monkeypatch.setenv("MEMORY_DREAM_WORKER_TIMEOUT", "600")
+    assert _worker_timeout_s() == 600
+    monkeypatch.setenv("MEMORY_DREAM_WORKER_TIMEOUT", "not-a-number")
+    assert _worker_timeout_s() == _DREAM_WORKER_TIMEOUT_S
+    monkeypatch.delenv("MEMORY_DREAM_WORKER_TIMEOUT")
+    assert _worker_timeout_s() == _DREAM_WORKER_TIMEOUT_S

@@ -1222,6 +1222,10 @@ _DREAM_DEGRADE_ENV = {
     "MEMORY_DISTILL_MODEL": "",
 }
 
+# worker 挂死上限（MEMORY_DREAM_WORKER_TIMEOUT 可调）：4B CPU 降级蒸馏长跑余量——
+# 12-11 事故即挂死家族，无上限会把 maintain 拖成无 rc 无报告的静默停摆（A4 反面）
+_DREAM_WORKER_TIMEOUT_S = 4 * 3600
+
 
 def _dream_ggml_configured() -> bool:
     """GGUF 任一模型在场＝dream 存在 GGML 崩溃面（值得 worker 隔离）；BM25-only 内联零变化。"""
@@ -1232,11 +1236,39 @@ def _dream_ggml_configured() -> bool:
 
 def _spawn_dream_worker(args: list[str],
                         extra_env: dict | None = None) -> subprocess.CompletedProcess:
-    """同解释器子进程跑 dream 本体：stdout=单行报告 JSON，stderr=日志面。"""
+    """同解释器子进程跑 dream 本体：stdout=单行报告 JSON，stderr=日志面。
+
+    PYTHONPATH 显式带包根：`-m` 子进程的 sys.path 解析独立于父进程启动形态
+    （源码直跑 `python3 src/semantic_memory/__main__.py` 无 editable pth 兜底，
+    溯源 dream-retention.md「sys.executable -m 子进程」判例）。
+    timeout 防挂死（12-11 事故即挂死家族）：CPU 降级长跑余量，env 可调。
+    """
     env = {**os.environ, **(extra_env or {})}
+    pkg_root = str(Path(__file__).resolve().parent.parent)
+    env["PYTHONPATH"] = (f"{pkg_root}{os.pathsep}{env['PYTHONPATH']}"
+                         if env.get("PYTHONPATH") else pkg_root)
     return subprocess.run(
         [sys.executable, "-m", "semantic_memory", "dream", *args, _DREAM_WORKER_FLAG],
-        capture_output=True, text=True, env=env)
+        capture_output=True, text=True, env=env, timeout=_worker_timeout_s())
+
+
+def _worker_timeout_s() -> int:
+    raw = os.environ.get("MEMORY_DREAM_WORKER_TIMEOUT", "")
+    try:
+        return int(raw) if raw.strip() else _DREAM_WORKER_TIMEOUT_S
+    except ValueError:
+        return _DREAM_WORKER_TIMEOUT_S
+
+
+def _worker_report(r: subprocess.CompletedProcess) -> dict | None:
+    """stdout 单行 JSON 报告契约；任何违约（非零 rc/空 stdout/坏 JSON）→ None。"""
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    try:
+        report = json.loads(r.stdout.strip().splitlines()[-1])
+    except ValueError:
+        return None
+    return report if isinstance(report, dict) else None
 
 
 def _dream_report(args: list[str]) -> dict:
@@ -1257,26 +1289,36 @@ def _cmd_dream(args: list[str]) -> dict:
         return _dream_report(args)
     if not _dream_ggml_configured():
         return _dream_report(args)  # BM25-only：无 GGML 崩溃面，维持旧内联路径
-    r = _spawn_dream_worker(args)
-    if r.returncode == 0 and r.stdout.strip():
-        return json.loads(r.stdout.strip().splitlines()[-1])
-    if r.returncode > 0:
-        sys.stderr.write(r.stderr or "")  # worker Python 异常照旧外显（rc 透传）
-        raise SystemExit(r.returncode)
-    # 信号死（GGML abort 家族）：显式报错（A4：不再 rcnull 静默）＋降级重跑
-    sys.stderr.write(
-        f"dream worker killed by signal {-r.returncode}（GGML abort 家族，进程级不可捕获）"
-        f"——降级 BM25-only 重跑\nworker stderr:\n{r.stderr or ''}")
-    r2 = _spawn_dream_worker(args, extra_env=_DREAM_DEGRADE_ENV)
-    if r2.returncode != 0 or not r2.stdout.strip():
-        sys.stderr.write(r2.stderr or "")
-        rc = r2.returncode
-        raise SystemExit(abs(rc) if rc < 0 else (rc or 1))  # 信号死码归一为正数
-    report = json.loads(r2.stdout.strip().splitlines()[-1])
+    worker_args = args[1:]  # 剥命令词：worker argv 由本函数重组（防双 dream 位置参）
+    report: dict | None = None
+    crash: str | None = None
+    try:
+        r = _spawn_dream_worker(worker_args)
+        report = _worker_report(r)
+        if report is None and r.returncode > 0:
+            sys.stderr.write(r.stderr or "")  # worker Python 异常照旧外显（rc 透传）
+            raise SystemExit(r.returncode)
+        if report is None:
+            crash = (f"worker 被信号 {-r.returncode} 杀死（GGML abort 家族，进程级不可捕获）"
+                     if r.returncode < 0 else
+                     f"worker rc=0 但报告 stdout 违约（空/非 JSON）")
+    except subprocess.TimeoutExpired as exc:
+        crash = f"worker 挂死超时（{_worker_timeout_s()}s）"
+        sys.stderr.write(f"{crash}\nworker stderr tail:\n{(exc.stderr or '')[-2000:]}\n")
+    if report is not None:
+        return report
+    # 信号死/挂死/契约违约：显式报错（A4：不再 rcnull 静默）＋BM25-only 降级重跑
+    sys.stderr.write(f"dream worker crash: {crash}——降级 BM25-only 重跑\n")
+    try:
+        report = _worker_report(
+            _spawn_dream_worker(worker_args, extra_env=_DREAM_DEGRADE_ENV))
+    except subprocess.TimeoutExpired:
+        report = None
+    if report is None:
+        raise SystemExit(1)  # 降级重跑仍未取得报告：显式失败（crash 已留痕 stderr）
     report["status"] = "degraded"
     report["errors"].append(
-        {"phase": "worker",
-         "error": f"GGML worker 被信号 {-r.returncode} 杀死——已降级 BM25-only 重跑完成"})
+        {"phase": "worker", "error": f"{crash}——已降级 BM25-only 重跑完成"})
     return report
 
 
