@@ -1917,7 +1917,7 @@ function usage() {
     'usage: ae.mjs [--store <dir>] <command> [args]',
     '  id                       生成 YYYYMMDD-HHMMSS-<4hex>',
     '  capture                  无参铸 ID（同 id）',
-    '  capture --from <draft.md>  草稿落盘：id 缺省铸+回填→validate 过闸→写 experiences/<id>.md→INDEX 追加行',
+    '  capture --from <draft.md>  草稿落盘：id 缺省铸+回填→validate 过闸→写 experiences/<id>.md→INDEX 追加行；frontmatter 链型 related:/supersedes:/conflicts-with:（对立结论链，勿静默并行入库）',
     '  dedup "<词>"             全文大小写不敏感查重（保守超集），输出 {hits:[...]}，只报命中不裁决',
     '  dedup "<词>" --scope=verifier  盲视作用域：仅命中 <store>/practice/ 前缀（轮次台账等执行证据），经验正文/知识层/派生聚合一律不可见',
     '  supersede <id> --by <新经验id>  温层退役标记：superseded_by（查询默认滤除，不删除）',

@@ -90,7 +90,7 @@ AE_DIR="$(readlink -f ~/.config/opencode/skills/agent-experience)"
 
 五步（收尾第 0 步＝技能使用双录 skill-uses.md＋复用回写 reuses.md，均先于并独立于 Capture，见 operations.md「技能使用记录」「复用回写」节）：
 
-1. **Dedup**：`silicon-memory memory query "<中英关键词>"`——只报命中不裁决；命中三分支（细则/判例见 `references/operations.md` Step 1）：同 project+根因+表现、无真增量（仅日期不同不算新发生）→ 更新或跳过**不得新建**；不同项目/不同修法/明确新发生 → 新建+`related:` 链旧 ID；存疑 → 按无增量跳过。证据定级争议 → operations.md Step 3.5
+1. **Dedup**：`silicon-memory memory query "<中英关键词>"`——只报命中不裁决；命中三分支（细则/判例见 `references/operations.md` Step 1）：同 project+根因+表现、无真增量（仅日期不同不算新发生）→ 更新或跳过**不得新建**；不同项目/不同修法/明确新发生 → 新建+`related:` 链旧 ID；存疑 → 按无增量跳过。证据定级争议 → operations.md Step 3.5。Opposing conclusion (same premise, reverse recommendation, not a near-duplicate)? Link it — frontmatter `conflicts-with: <id>` — and state the conflict explicitly in your report; never co-store silently. Gate message and lint §9 backstop this.
 2. **Gen ID**（可省）：`silicon-memory memory id`（格式 `YYYYMMDD-HHMMSS-<4hex>`）——`capture --from` 会在 id 缺省时自动铸并回填
 3. **写草稿**：按 `references/templates.md` 套 Schema 与对应 type 模板写完整 frontmatter 草稿（id 行可缺省）至临时路径，`status: draft`；硬性：body 首段下一行 `Evidence: E<n>（依据一句话）`；query 阶段零命中则 `tags:` 追加 `gap-fill`；信念类记录（`epistemic: belief`）按 templates.md「epistemic: belief」schema＋operations.md「Capture Belief」流（holds/falsifies 必填，矛盾仅 frontmatter `conflict:` 双向标记）
 4. **落盘 + INDEX**：`silicon-memory memory capture --from <草稿路径>`——id 缺省铸+回填→validate 过闸（失败 rc≠0 且 store 零接触）→写 `experiences/<id>.md`→追加 INDEX.md 一行→`silicon-memory memory index --check`。溯源：2026-10-22 捕获经 write 工具直写 store 被委托闸拦，捕获落盘改经 CLI

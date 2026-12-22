@@ -101,7 +101,7 @@ Files already exist? Skip silently.
 
 Read `knowledge-index.md` → read relevant module pages → synthesize answer → return.
 
-Cross-project borrowing: before porting any rule/decision/config from another project, run query (and ingest for new material) against THAT project's `./docs/agents/knowledge` first; copy conclusions with their evidence, never blindly. Pin the borrow with a page-level `**Source:** <upstream path> @ <sha256 prefix>` line — upstream drift is mechanically checkable: recompute the upstream file hash and compare (`knowledge lint` enforces the format).
+Cross-project borrowing: before porting any rule/decision/config from another project, run query (and ingest for new material) against THAT project's `./docs/agents/knowledge` first; copy conclusions with their evidence, never blindly. Pin the borrow with a page-level `**Source:** <upstream path> @ <sha256 prefix>` line — upstream drift is mechanically checkable: recompute the upstream file hash and compare (`knowledge lint` enforces the format). One-shot cross-project lookup without ingesting: `knowledge query <word> --scope <repo-path>` (read-only, knowledge layer only; repo root or its docs/agents/knowledge both accepted).
 
 Good answers compound. If a query produces a comparison, analysis, or connection not yet in the wiki — file it back:
 1. Append the synthesis to `./docs/agents/knowledge/modules/{module}.md` as a new entry（套最接近的条目模板；`Source: query synthesis` + 日期）
