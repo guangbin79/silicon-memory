@@ -150,6 +150,7 @@ async function post(path: string, body: unknown): Promise<any | null> {
     if (!res.ok) return null;
     return await res.json();
   } catch {
+    unlatch(); // 网络级失败清闩：daemon 可能已死于会话中途，下轮 ensureService 重探（超时误清零成本）
     return null; // 服务未启动 / 超时 / 网络异常：静默降级
   }
 }
@@ -171,6 +172,7 @@ async function postTool(path: string, body: unknown): Promise<string> {
     if (!res.ok) return `memory service error (HTTP ${res.status})`;
     return JSON.stringify(await res.json());
   } catch {
+    unlatch(); // 同 post：服务不可达时清闩，下轮重探可走 spawn 自愈
     // 服务不可达：启动门拒启时读 discovery file 的原因透出（2026-11-09），否则笼统文案
     const why = await refusalReason();
     return why ? `热记忆未启动：${why}` : "memory service unreachable (run semantic-memory setup)";
@@ -202,7 +204,42 @@ async function refusalReason(): Promise<string | null> {
   } catch { return null; }
 }
 
+/**
+ * daemon stderr/stdout 落盘句柄（append）：GGML abort 的 Python 层不可捕获，
+ * 唯一遗言在 stderr——sm-checkup 每日崩溃取证的数据源。目录不存在先建；
+ * 打不开（盘满/权限）→ null，spawn 退回 "ignore"（自愈照常，取证缺失可接受）。
+ */
+async function daemonStderrFd(): Promise<number | null> {
+  try {
+    const os = await import("node:os");
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const home = os.homedir();
+    const expand = (p: string): string => (p.startsWith("~/") ? `${home}/${p.slice(2)}` : p);
+    const xdg = expand(process.env.XDG_DATA_HOME || "");
+    const dataDir = expand(process.env.MEMORY_DATA_DIR || "")
+      || (xdg ? `${xdg}/memory-mcp` : `${home}/semantic-memory`);
+    const logPath = (process.env.MEMORY_DAEMON_STDERR_LOG || "").trim()
+      || `${dataDir}/logs/daemon-stderr.log`;
+    fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    return fs.openSync(logPath, "a");
+  } catch { return null; }
+}
+
 let serviceChecked = false;
+// 闩修复（2026-12-15 事故：daemon GGML abort 死于会话中途，"查一次管全会话"的闩
+// 使 spawn 自愈路径永不可达，记忆面停摆 69h）。现请求网络级失败（post/postTool
+// catch → unlatch()）即清闩重探；拉起加冷却+上限——防"启动即崩"的拉起死循环
+// （失败重试频率=钩子频率，无护栏会恶性反馈显存竞争）。
+let lastSpawnAt = 0;
+let spawnFails = 0;
+const SPAWN_COOLDOWN_MS = 5 * 60_000;
+const SPAWN_MAX_FAILS = 3;
+
+function unlatch(): void {
+  serviceChecked = false;
+}
+
 async function ensureService(): Promise<boolean> {
   if (serviceChecked) return true;
   try {
@@ -211,24 +248,39 @@ async function ensureService(): Promise<boolean> {
   } catch {
     serviceChecked = false;
   }
-  if (!serviceChecked && cfg.autostart) {
-    try {
-      const { spawn } = await import("node:child_process");
-      // D9 阶梯：semantic-memory 入口 → python3 -m semantic_memory → 再败静默（一行 debug）。
-      // spawn 失败经异步 error 事件步降（ENOENT 不会同步 throw）。
-      const trySpawn = (cmd: string, args: string[], next?: () => void): void => {
-        try {
-          spawn(cmd, args, { detached: true, stdio: "ignore" })
-            .on("error", () => {
-              if (next) next();
-              else if (cfg.debug) console.error(`[memory] autostart 两级均败（${cmd} ${args.join(" ")}），静默跳过`);
-            })
-            .unref();
-        } catch { /* spawn 能力异常：静默 */ }
-      };
-      trySpawn("semantic-memory", [], () => trySpawn("python3", ["-m", "semantic_memory"]));
-      // 给模型/DB 一点启动时间，下一轮钩子自然会连上
-    } catch { /* 忽略 */ }
+  if (serviceChecked) {
+    spawnFails = 0; // 恢复健康：拉起计数复位
+    return true;
+  }
+  if (cfg.autostart) {
+    const now = Date.now();
+    if (spawnFails >= SPAWN_MAX_FAILS || now - lastSpawnAt < SPAWN_COOLDOWN_MS) {
+      if (cfg.debug) console.error(`[memory] 服务不可达：冷却/上限内跳过拉起（fails=${spawnFails}）`);
+    } else {
+      lastSpawnAt = now;
+      spawnFails++;
+      try {
+        const { spawn } = await import("node:child_process");
+        // stderr 落盘（2026-12-15 事故：GGML abort 是 Python 层不可捕获的进程瞬死，
+        // stderr 原被 stdio:"ignore" 丢弃→死因永不留痕。落 daemon-stderr.log 供 sm-checkup 取证）
+        const fd = await daemonStderrFd();
+        const stdio: ("ignore" | number)[] = fd === null ? ["ignore", "ignore", "ignore"] : ["ignore", fd, fd];
+        // D9 阶梯：semantic-memory 入口 → python3 -m semantic_memory → 再败静默（一行 debug）。
+        // spawn 失败经异步 error 事件步降（ENOENT 不会同步 throw）。
+        const trySpawn = (cmd: string, args: string[], next?: () => void): void => {
+          try {
+            spawn(cmd, args, { detached: true, stdio })
+              .on("error", () => {
+                if (next) next();
+                else if (cfg.debug) console.error(`[memory] autostart 两级均败（${cmd} ${args.join(" ")}），静默跳过`);
+              })
+              .unref();
+          } catch { /* spawn 能力异常：静默 */ }
+        };
+        trySpawn("semantic-memory", [], () => trySpawn("python3", ["-m", "semantic_memory"]));
+        // 给模型/DB 一点启动时间，下一轮钩子自然会连上
+      } catch { /* 忽略 */ }
+    }
   }
   return serviceChecked;
 }
@@ -738,6 +790,7 @@ async function control(ctx: StableCtx, options?: Record<string, unknown>): Promi
        */
       await ctx.session.hook("compaction", async (event) => {
         if (!(await ensureService())) return;
+        if (cfg.debug) console.error(`[memory] stable compaction hook fired session=${event?.sessionID} transcript=${transcriptText(event).length}c`);
         // 压缩标记行（hook=compaction-reset）：上下文被摘要重建，旧注入块失效——
         // 面板以此为界只展示标记后的注入。先于 transcript 长度判断，压缩发生即标记。
         void post("/inject/report", {
@@ -880,6 +933,7 @@ async function control(ctx: StableCtx, options?: Record<string, unknown>): Promi
       },
       /** 压缩：重置注入去重（dev 线拿不到会话文本，托管落库仅 stable 线）。 */
       "experimental.session.compacting": async (input: any) => {
+        if (cfg.debug) console.error(`[memory] compacting hook fired session=${input?.sessionID}`);
         stateOf(input?.sessionID).lastInjectHash = "";
       },
       /** 工具产物捕获：output.output 为字符串结果。 */
