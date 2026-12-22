@@ -992,7 +992,12 @@ function cmdSelfcheck() {
         fs.writeFileSync(path.join(kroot, 'knowledge-index.md'), idxText + '| borrow12 | 借鉴12位 | modules/borrow12.md |\n| borrow40 | 借鉴40位 | modules/borrow40.md |\n| borrow-bad | 借鉴坏例 | modules/borrow-bad.md |\n');
         kl = cmdKnowledgeLint(kroot);
         ok(kl.rc === 1 && kl.out.includes('BORROW_SOURCE_FMT'), 'borrow source pin: 缺 @ 哈希 → BORROW_SOURCE_FMT rc1');
-        for (const n of ['borrow12.md', 'borrow40.md', 'borrow-bad.md']) fs.rmSync(path.join(kroot, 'modules', n));
+        fs.rmSync(path.join(kroot, 'modules', 'borrow-bad.md'));   // 先清坏例再测围栏：防坏例 finding 拖累 rc0 断言
+        fs.writeFileSync(path.join(kroot, 'modules', 'fence-doc.md'), '# FenceDoc\n\n```markdown\n**Source:** <upstream path> @ <hex>\n```\n\n**Source:** upstream/ok.py @ a1b2c3d4e5f6\n');
+        fs.writeFileSync(path.join(kroot, 'knowledge-index.md'), idxText + '| borrow12 | 借鉴12位 | modules/borrow12.md |\n| borrow40 | 借鉴40位 | modules/borrow40.md |\n| fence-doc | 围栏示例 | modules/fence-doc.md |\n');
+        kl = cmdKnowledgeLint(kroot);
+        ok(kl.rc === 0 && kl.out.includes('0 findings'), 'borrow source pin: 围栏内模板示例行不校验，页外真实合法行仍过（终闸 B 册 W2）');
+        for (const n of ['borrow12.md', 'borrow40.md', 'fence-doc.md']) fs.rmSync(path.join(kroot, 'modules', n));
         fs.writeFileSync(path.join(kroot, 'knowledge-index.md'), idxText);
       }
       // 多词中文查询：词元化 OR＋按命中词数降序（回归：整串字面匹配致多词恒空）
@@ -1017,6 +1022,53 @@ function cmdSelfcheck() {
       const parsedBlank = JSON.parse(kq.out);
       ok(kq.rc === 0 && parsedBlank.experiences.length === 0 && parsedBlank.knowledge.length === 0,
         'knowledge query 纯空白: 无有效词元 → 双层空 rc0');
+
+      // --scope 只读外仓：仓根/直指知识根两形态解析＋无效 rc1＋无值 rc2＋外仓树字节级不变（只读保证）
+      {
+        const foreign = path.join(fixture, 'foreign');
+        const fkroot = path.join(foreign, 'docs', 'agents', 'knowledge');
+        fs.mkdirSync(path.join(fkroot, 'modules'), { recursive: true });
+        fs.writeFileSync(path.join(fkroot, 'modules', 'fpage.md'), '# Foreign Page\n\nforeign-pin 唯一词\n');
+        fs.writeFileSync(path.join(fkroot, 'knowledge-index.md'), '# Knowledge Index\n\n| 模块 | 一句话描述 | 详细路径 |\n|------|-----------|----------|\n| fpage | 外仓页 | modules/fpage.md |\n');
+        fs.writeFileSync(path.join(fkroot, 'log.md'), '# Knowledge Log\n');
+        const treeDigest = (dir) => {
+          const h = crypto.createHash('sha256');
+          const walk = (d) => {
+            for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+              const p2 = path.join(d, e.name);
+              if (e.isDirectory()) walk(p2); else h.update(p2).update(fs.readFileSync(p2));
+            }
+          };
+          walk(dir);
+          return h.digest('hex');
+        };
+        const before = treeDigest(foreign);
+        let sr = main(['--store', fixture, 'knowledge', 'query', 'foreign-pin', '--scope', foreign]);
+        const ps1 = JSON.parse(sr.out);
+        ok(sr.rc === 0 && ps1.knowledge_root === fkroot && ps1.knowledge.length === 1
+          && ps1.knowledge[0].file.endsWith(path.join('modules', 'fpage.md')),
+          'scope 仓根: <p>/docs/agents/knowledge 命中且 knowledge_root=解析根');
+        sr = main(['--store', fixture, 'knowledge', 'query', 'foreign-pin', '--scope', fkroot]);
+        ok(sr.rc === 0 && JSON.parse(sr.out).knowledge_root === fkroot, 'scope 直指: --scope 即知识根 → 原样解析');
+        sr = main(['--store', fixture, 'knowledge', 'query', 'foreign-pin', '--scope=' + fkroot]);
+        ok(sr.rc === 0 && JSON.parse(sr.out).knowledge_root === fkroot, 'scope 等号形式: --scope=<路径> 与空格形式同解析（终闸 B 册 W1）');
+        sr = main(['--store', fixture, 'knowledge', 'query', 'x', '--scope', foreign, '--scope', foreign]);
+        ok(sr.rc === 2, 'scope 重复旗标: 双 --scope → rc2 不静默错解析（终闸 B 册）');
+        sr = main(['--store', fixture, 'knowledge', 'query', 'x', '--scope', path.join(fixture, 'no-such-dir')]);
+        ok(sr.rc === 1 && sr.out.includes('--scope 无效'), 'scope 无效: 无知识根 → rc1 文案');
+        sr = main(['--store', fixture, 'knowledge', 'query', 'x', '--scope']);
+        ok(sr.rc === 2, 'scope 无值: 缺路径参数 → rc2');
+        ok(treeDigest(foreign) === before, 'scope 只读: 查询前后外仓树逐文件 sha256 一致');
+        sr = main(['--store', fixture, 'knowledge', 'query', 'dma-buf']);
+        ok(sr.rc === 0,
+          'scope 无旗标主路径: 裸 knowledge query 经 main 解析仍 rc0（回归 ocr R1：si=-1 误排关键词 → 恒 rc2 缺参数）');
+        fs.mkdirSync(path.join(foreign, '.git'), { recursive: true }); // 标记目录使 foreign 成 git 根：钉 lint --scope 不写（终闸 C 册复现面）
+        const dBefore = treeDigest(foreign);
+        sr = main(['--store', fixture, 'knowledge', 'lint', '--scope', foreign]);
+        ok(sr.rc === 0 && sr.out.includes('read-only --scope') && treeDigest(foreign) === dBefore,
+          'scope lint 只读: lint --scope 外仓跳过 auto-fix，树字节级不变');
+        fs.rmSync(foreign, { recursive: true, force: true });
+      }
 
       // Tier 1 union merge 规则（ensureUnionMergeRules，repoRoot＝自 kroot 上行首个含 .git 的目录）：
       // 生产布局夹具 <fixture>/repo/.git 标记目录＋repo/docs/agents/knowledge——断言 .gitattributes 落 repo 根而非 docs/agents
@@ -1647,6 +1699,14 @@ function resolveKnowledgePath() {
   return null;
 }
 
+// --scope 只读外仓解析：仓根（<p>/docs/agents/knowledge 为目录）→ 知识根；直指知识根（<p>/knowledge-index.md 在）→ <p>；否则 null
+function resolveScopeRoot(p) {
+  const d = path.join(p, 'docs', 'agents', 'knowledge');
+  try { if (fs.statSync(d).isDirectory()) return d; } catch {}
+  try { if (fs.statSync(path.join(p, 'knowledge-index.md')).isFile()) return p; } catch {}
+  return null;
+}
+
 const listMdRecursive = (dir) => {
   let entries = [];
   try { entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)); } catch { return []; }
@@ -1789,7 +1849,7 @@ function ensureUnionMergeRules(knowledgeRoot) {
   return { appended };
 }
 
-function cmdKnowledgeLint(kroot) {
+function cmdKnowledgeLint(kroot, readOnly = false) {   // readOnly=--scope 外仓：跳过 union auto-fix（外仓字节级不变，终闸 C 册；query 同契约）
   const findings = [];
   const indexText = readOk(path.join(kroot, 'knowledge-index.md'));
   if (indexText === null) findings.push('BOOTSTRAP_MISSING knowledge-index.md（Layer 1 目录缺失——见 project-compound SKILL.md Bootstrap）');
@@ -1802,13 +1862,19 @@ function cmdKnowledgeLint(kroot) {
     for (const n of names) if (!stems.includes(n)) findings.push(`DEAD_INDEX_ENTRY 索引行 ${n} 无对应 modules/${n}.md（Tier 1：Description 前缀 [MISSING]，永不删行）`);
   }
   findings.push(...scanBrokenLinks(kroot, pages));
-  for (const p of pages) {   // 借鉴 Source pin：页级 **Source:** 行（行首可带 '> '）出现才校验，无行不检查；hex=上游文件 sha256 前 12 位或上游 git short-sha
-    const src = (readOk(p) ?? '').split('\n').filter((l) => /^(?:> )?\*\*Source:\*\*/.test(l));
+  for (const p of pages) {   // 借鉴 Source pin：页级 **Source:** 行（行首可带 '> '）出现才校验，无行不检查；围栏内示例行跳过（终闸 B 册，镜像 scanBrokenLinks）；hex=上游文件 sha256 前 12 位或上游 git short-sha
+    let fenced = false;
+    const src = [];
+    for (const l of (readOk(p) ?? '').split('\n')) {
+      if (/^\s*```/.test(l)) { fenced = !fenced; continue; }
+      if (fenced) continue;
+      if (/^(?:> )?\*\*Source:\*\*/.test(l)) src.push(l);
+    }
     if (src.length && !src.every((l) => /^(?:> )?\*\*Source:\*\* \S.* @ [0-9a-f]{7,40}$/.test(l)))
       findings.push(`BORROW_SOURCE_FMT modules/${path.basename(p)} Source 行格式非法（**Source:** <上游路径> @ <hex 7-40 位>；hex=上游文件 sha256 前 12 位或上游 git short-sha）`);
   }
-  const union = ensureUnionMergeRules(kroot); // Tier 1 auto-fix：不增 findings，rc 语义不变（无 git 根＝保守跳过）
-  const unionLine = union.skipped ? 'union merge rule: skipped (no git root)'
+  const union = readOnly ? { skipped: true, appended: [] } : ensureUnionMergeRules(kroot); // Tier 1 auto-fix：不增 findings，rc 语义不变（无 git 根＝保守跳过）
+  const unionLine = union.skipped ? (readOnly ? 'union merge rule: skipped (read-only --scope)' : 'union merge rule: skipped (no git root)')
     : union.appended.length
       ? `union merge rule: appended(${union.appended.map((l) => path.basename(l.split(' ')[0])).join(', ')})`
       : 'union merge rule: ok';
@@ -1833,8 +1899,8 @@ function usage() {
     '  cards                    被动审呈批卡（stdout-only 只读；events = AE_EVENTS_PATH > <repo-root>/.skill-evolution/events.md）',
     '  score                    e-thresholds v0 确定性评分（stdout-only 只读；per-skill helped/counter/机会分母＋reuses 全域＋events 行数；两跑逐字节一致）',
     '  verify-anchors [--sample <0..1>]  skill-uses anchors 抽查（dotfiles-sha＝git cat-file -e；foreign 标 unverifiable-locally；violation 即 rc1）',
-    '  knowledge query "<词>"   跨层检索：experiences（store）＋docs/agents/knowledge（modules/*.md＋knowledge-index.md），输出 {experiences,knowledge,knowledge_root}',
-    '  knowledge lint           知识库机械检查（Tier 1 索引双向＋bootstrap＋union merge 规则 auto-fix＋Tier 2 断链；root＝AE_KNOWLEDGE_PATH > 自 cwd 向上 docs/agents/knowledge）',
+    '  knowledge query "<词>"   跨层检索：experiences（store）＋docs/agents/knowledge（modules/*.md＋knowledge-index.md），输出 {experiences,knowledge,knowledge_root}；--scope <外仓> 只读查外仓（仓根或直指知识根）',
+    '  knowledge lint           知识库机械检查（Tier 1 索引双向＋bootstrap＋union merge 规则 auto-fix＋Tier 2 断链；root＝AE_KNOWLEDGE_PATH > 自 cwd 向上 docs/agents/knowledge；--scope 只读同 query，不落 auto-fix）',
     '  selfcheck                临时夹具 store 自检（含 legacy 无 summary 行）',
     `  默认 store: ${resolveDefaultStore()}（--store 覆盖；评测一律显式传 --store）`,
     '',
@@ -1902,16 +1968,26 @@ function main(argv) {
     case 'selfcheck': return cmdSelfcheck();
     case 'knowledge': {
       const [ksub, ...kargs] = rest;
+      if (ksub !== 'query' && ksub !== 'lint') return { rc: 2, out: usage() };
+      const si = kargs.indexOf('--scope');
+      const se = kargs.findIndex((a) => a?.startsWith('--scope='));   // 等号形式与 --store=/dedup --scope= 家族惯例对齐（终闸 B 册 W1：等号形式静默忽略=查错根）
+      if (kargs.filter((a) => a === '--scope' || a?.startsWith('--scope=')).length > 1)
+        return { rc: 2, out: `knowledge ${ksub}: 重复 --scope 旗标\n` + usage() };   // 防静默错解析（终闸 B 册）
+      const scope = si !== -1 ? kargs[si + 1] : se !== -1 ? kargs[se].slice(8) : undefined;
+      if ((si !== -1 || se !== -1) && (scope === undefined || scope === '' || scope.startsWith('--')))
+        return { rc: 2, out: `knowledge ${ksub}: --scope 需路径参数\n` + usage() };   // 照 capture 旗标模式：无值 rc2
+      let kroot = resolveKnowledgePath();
+      if (scope !== undefined) {
+        kroot = resolveScopeRoot(scope);
+        if (kroot === null) return { rc: 1, out: `knowledge ${ksub}: --scope 无效: ${scope}（无 docs/agents/knowledge 且无 knowledge-index.md）\n` };
+      }
       if (ksub === 'query') {
-        if (!kargs[0]) return { rc: 2, out: 'knowledge query: 缺关键词参数\n' + usage() };
-        return cmdKnowledgeQuery(store, resolveKnowledgePath(), kargs[0]);
+        const word = kargs.find((a, i) => !a.startsWith('--') && (si === -1 || i !== si + 1));   // si=-1 时不得误排首位关键词（ocr R1 critical：si+1=0 恒排 index0）
+        if (!word) return { rc: 2, out: 'knowledge query: 缺关键词参数\n' + usage() };
+        return cmdKnowledgeQuery(store, kroot, word);
       }
-      if (ksub === 'lint') {
-        const kroot = resolveKnowledgePath();
-        if (kroot === null) return { rc: 1, out: 'knowledge lint: 未找到 docs/agents/knowledge（自 cwd 向上解析；AE_KNOWLEDGE_PATH 可覆盖）\n' };
-        return cmdKnowledgeLint(kroot);
-      }
-      return { rc: 2, out: usage() };
+      if (kroot === null) return { rc: 1, out: 'knowledge lint: 未找到 docs/agents/knowledge（自 cwd 向上解析；AE_KNOWLEDGE_PATH 可覆盖）\n' };
+      return cmdKnowledgeLint(kroot, scope !== undefined);   // --scope 外仓只读：不落 union auto-fix（终闸 C 册）
     }
     default: return { rc: 2, out: usage() };
   }
