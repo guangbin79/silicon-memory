@@ -882,7 +882,7 @@ async function control(ctx: StableCtx, options?: Record<string, unknown>): Promi
           });
           editor.add({
             name: "memory_recall",
-            description: "检索跨会话记忆（BM25+向量混合）。不传 project 搜全局。",
+            description: "检索跨会话记忆（BM25+向量混合）。不传 project 搜全局。跨项目知识查 CLI：knowledge query <词> --scope <仓路径>（只读免 ingest 转写）。",
             input: {
               type: "object",
               properties: {
