@@ -26,3 +26,7 @@
 ## [2026-11-29] ingest | hotmem-llm-gate
 - 沉淀热记忆 LLM 判断四件套（写侧 tool 源并入 QUEUED_SOURCES 全自动捕获过蒸馏判断；夜扫 suspicious 池交蒸馏器 LLM 复核三铁律＝非 drop 即 keep/失败 skip/软删须 --llm-apply，模型侧序号回判防 uid 抄写失败；重排判别指令开 MEMORY_RERANK_INSTRUCT 配置缝；eval 数据裁定默认回退官方模板——场景版纯排序回归 recall@1 0.170→0.120、MRR 0.185→0.151，三档阈值逐位相同证排序本身变差）＋ Bug×2：run_eval 走 hybrid_recall 不过 rest_recall 阈值门，eval 验证不了 MEMORY_RECALL_MIN_RERANK（反过来可当排序/闸回归分离器）；终闸三分册评审加固×3（llama_cpp n_ctx 溢出 ValueError 曾被误包 CUDA 故障致重启级熔断——ValueError 先于硬件包装 re-raise＋复核拼接总额截 MAX_INPUT_CHARS；复核 prompt 未剥 <|im_end|>/<|im_start|> 可伪造 system 轮操纵 verdict——_sanitize_for_prompt 收口；HTTP llm_apply 布尔强转字符串真值 fail-unsafe——只认 JSON 布尔） @360181e @8bad009 @d968c31 @26dacb3 @07136b5
 - Types: Decision/Strategy/Bug Experience
+
+## [2026-12-22] ingest | dream-retention
+- 沉淀 dream-retention/capture-gate-conflicts-with-disposition：capture 预检闸已处置豁免集合在 related/supersedes 外纳入第三处置 conflicts-with（结论对立→草稿 frontmatter 链申报豁免放行＋汇报显式说明对立、勿静默入库），处置提示追加对立行；lint.sh v8 §9 配对 conflicts-with 悬空引用检查（只报不修）；selfcheck 未申报 rc2 store 零接触／申报豁免 rc0 @6ecc67d
+- Types: Decision

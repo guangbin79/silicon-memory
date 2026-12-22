@@ -1,6 +1,6 @@
 # Dream Retention
 
-> Last updated: 2026-11-26
+> Last updated: 2026-12-22
 
 ## Overview
 - dream（做梦）＝记忆巩固引擎：同域近重 LWW 取代（遗忘加速器）＋TTL 收账（遗忘主引擎）＋复活重裁（误遗忘自修复），全机械零 LLM；max_per_night=200 遗忘限速（自然日跨 invocation 记账）
@@ -85,6 +85,28 @@
   留存视界目前单一时间阈值（ttl_stale_days=180）＋单一强度键（最近复用时间），每个条目无论被确认过 2 次还是 20 次，从最后一次 touch 起的存活期一样长。
   # 解读文章（mp.weixin.qq.com/s/0g3EVSn-Lmk-ktShPIa-WQ）：
   换上慢兴奋，稳定持续活动的参数域大幅扩张，而且小幅调节强度就能平滑调节记忆维持多久。
+  ```
+
+### capture 预检闸对立处置＝conflicts-with 链申报豁免，lint 配对悬空检查（2026-12-22）
+- **Id:** dream-retention/capture-gate-conflicts-with-disposition
+- **Source:** 6ecc67d
+- **裁定:** 预检闸已处置豁免集合在 related/supersedes 之外纳入第三处置 conflicts-with——草稿与命中候选结论对立（同前提反建议）时，frontmatter `conflicts-with: <命中id>` 链申报即豁免放行，且汇报显式说明对立、勿静默入库；lint.sh v8 §9 配对 conflicts-with 悬空引用检查（只报不修）
+- **落地:** ae.mjs captureGate declared 集合并入 `fmIdList(fm.get('conflicts-with'))`、处置提示追加对立行；lint.sh §9 新增 conflicts-with 悬空循环（仿 related 同款，只报不修）；selfcheck 两例：未申报对立命中→rc2 处置行且 store 零接触，草稿申报对立链→豁免入库 rc0
+- **Alternatives:** 同事件→更新旧记录勿新建；有增量→related: 链接命中 id；确认独立→--force-new——对立场景三者皆不合适（既非重复也非取代），conflicts-with 补第三出路
+- **Tradeoff:** 对立结论允许并行共存（不互相取代），真值交人工跟进；闸不做语义判对立，豁免由草稿申报自证，申报错 id 由 §9 悬空检查兜底（只报不修）
+- **Prevention:** 结论对立的新经验勿静默入库、也勿硬塞 related/supersedes——走 conflicts-with 链申报＋汇报显式说明；引用对立条目 id 前确认其存在，防 §9 悬空
+- **Verbatim evidence（git show 6ecc67d）:**
+
+  ```text
+  # skills/agent-experience/bin/ae.mjs captureGate：
+  // 已处置豁免：草稿 related:/supersedes:/conflicts-with: 链申报过的命中 id → 放行
+  const declared = new Set([...fmIdList(fm.get('related')), ...fmIdList(fm.get('supersedes')), ...fmIdList(fm.get('conflicts-with'))]);
+  `结论对立（同前提反建议）→ 草稿 frontmatter conflicts-with: ${hits[0].id} 链接对立条目，并在汇报中显式说明对立，勿静默入库。`,
+  # lint/lint.sh §9：
+  [ -f "experiences/$cid.md" ] || note "$(basename "$f") conflicts-with 悬空引用: $cid"
+  # selfcheck：
+  'gate conflicts-with: 未申报对立命中 → rc2 处置行且 store 零接触');
+  'gate conflicts-with: 草稿申报对立链 → 豁免入库 rc0'
   ```
 
 ## Bug Experience
