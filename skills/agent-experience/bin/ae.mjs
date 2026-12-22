@@ -141,7 +141,7 @@ function gitCommitStore(store, id) {
 }
 
 // ---- capture 预检闸（dream ag-4b1d5d）：写盘前同 project+type 候选经收窄谓词
-//      （tags 交集≥1 或 summary/根因关键词重叠：≥2 个不同过滤后键）命中、且未在草稿 related:/supersedes:
+//      （tags 交集≥1 或 summary/根因关键词重叠：≥2 个不同过滤后键）命中、且未在草稿 related:/supersedes:/conflicts-with:
 //      链申报、未 --force-new → stderr 列候选＋处置提示，rc2，store 零接触 ----
 // 停用词表（评审 I-1）：无停用词面时任意两段自然语言 summary 近乎必撞，闸自我失效——固定 20 词，勿增删
 const STOP = new Set(['the', 'and', 'for', 'with', 'from', 'this', 'that', 'when', 'then', 'into', 'over', 'also', 'been', 'was', 'are', 'not', 'but', 'you', 'has', 'had']);
@@ -186,8 +186,8 @@ function captureGate(store, fm, text, title) {
   const type = fm.get('type') ?? '';
   const draftTags = fmTagSet(fm.get('tags'));
   const draftKeys = gateKeywords(`${fm.get('summary') ?? title ?? ''}\n${rootCauseOf(text)}`);
-  // 已处置豁免：草稿 related:/supersedes: 链申报过的命中 id → 放行
-  const declared = new Set([...fmIdList(fm.get('related')), ...fmIdList(fm.get('supersedes'))]);
+  // 已处置豁免：草稿 related:/supersedes:/conflicts-with: 链申报过的命中 id → 放行
+  const declared = new Set([...fmIdList(fm.get('related')), ...fmIdList(fm.get('supersedes')), ...fmIdList(fm.get('conflicts-with'))]);
   const hits = [];
   for (const file of listExperiences(store)) {
     const t = readOk(file);
@@ -212,6 +212,7 @@ function captureGate(store, fm, text, title) {
     `capture: 预检闸命中 ${hits.length} 条同 project+type 近重候选（收窄谓词：tags 交集或 summary/根因关键词重叠≥2；store 零接触）：`,
     ...hits.map((h) => `  - ${h.id}  ${h.summary}`),
     '处置：同事件→更新旧记录勿新建；有增量→草稿 frontmatter related: 链接命中 id；确认独立→加 --force-new。',
+    `结论对立（同前提反建议）→ 草稿 frontmatter conflicts-with: ${hits[0].id} 链接对立条目，并在汇报中显式说明对立，勿静默入库。`,
   ].join('\n') + '\n';
 }
 
@@ -1367,6 +1368,34 @@ function cmdSelfcheck() {
       r = cmdCapture(li.A, mkDraft('draft-i.md', '20260101-094000-d00d', 'capture e2e draft i'));
       syncStore = origSync;
       ok(r.rc === 0 && (r.err ?? '').includes('sync: local-only error'), 'capture sync i: sync 抛错不影响 capture exit 0');
+      // ---- 预检闸对立处置 conflicts-with：未申报 → rc2 处置行＋store 零接触；申报 → 豁免入库 rc0 ----
+      {
+        const gstore = path.join(fixture, 'gate-store');
+        fs.mkdirSync(path.join(gstore, 'experiences'), { recursive: true });
+        fs.writeFileSync(path.join(gstore, 'experiences', '20260101-090000-aa10.md'), [
+          '---', 'id: 20260101-090000-aa10', 'created_at: 2026-01-01', 'type: tool', 'project: GateProj',
+          'summary: 既有缓存策略记录', 'tags: gate-x', 'status: draft', 'schema_version: 1', '---', '# 既有', '', 'body', '',
+        ].join('\n'));
+        const gDraft = (name, extra) => {
+          const p = path.join(fixture, name);
+          fs.writeFileSync(p, [
+            '---', 'id: 20260101-100000-bb10', 'created_at: 2026-01-02', 'type: tool', 'project: GateProj',
+            'summary: 缓存策略新记录', 'tags: gate-x', 'status: draft', 'schema_version: 1',
+            ...extra, '---', '# 新记录', '', 'body', '',
+          ].join('\n'));
+          return p;
+        };
+        let g = cmdCapture(gstore, gDraft('draft-gate1.md', []));
+        ok(g.rc === 2 && (g.err ?? '').includes('conflicts-with')
+          && !fs.existsSync(path.join(gstore, 'experiences', '20260101-100000-bb10.md')),
+          'gate conflicts-with: 未申报对立命中 → rc2 处置行且 store 零接触');
+        g = cmdCapture(gstore, gDraft('draft-gate2.md', ['conflicts-with: 20260101-090000-aa10']));
+        ok(g.rc === 0 && fs.existsSync(path.join(gstore, 'experiences', '20260101-100000-bb10.md')),
+          'gate conflicts-with: 草稿申报对立链 → 豁免入库 rc0');
+        fs.rmSync(gstore, { recursive: true, force: true });
+        fs.rmSync(path.join(fixture, 'draft-gate1.md'), { force: true });
+        fs.rmSync(path.join(fixture, 'draft-gate2.md'), { force: true });
+      }
       const busyFile = path.join(fixture, 'sync-busy-file'); // store 路径是普通文件 → 抢锁失败 → lock-busy 降级（守卫分支）
       fs.writeFileSync(busyFile, 'x');
       const lockV = JSON.parse(cmdSync(busyFile).out);

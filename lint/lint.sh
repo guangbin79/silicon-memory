@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# silicon-memory memory lint —— 原 .agent-experiences/lint.sh 升格（v7 2026-11-07）：store 以首参传入，store 内副本原地不动
+# silicon-memory memory lint —— 原 .agent-experiences/lint.sh 升格（v7 2026-11-07；v8 2026-12-22 +§9 conflicts-with 悬空引用）：store 以首参传入，store 内副本原地不动
 # agent-experiences lint — 固化维护周期的机械检查（>200 条立项，2026-09-18；v2 2026-09-23：+related 重复/悬空、tags 空格、reuses 卫生、新捕获 Evidence；v3 2026-09-26：+tag 词表漂移 WARN；v4 2026-10-10：+§12 approved 提案批准认证析取；v5 2026-10-11：+§12 L0 第④部分 当前内容哈希对拍 trailer；v6 2026-10-12：+§13 practice/ 目录豁免＋政策卡属主校验）
 # 用法: bash lint.sh   （在 ~/.agent-experiences/ 下执行；exit 0 = 全过，非 0 = 有 findings）
 set -u
@@ -84,12 +84,19 @@ for f in experiences/*.md; do
   case "$tg" in *", "*) note "$(basename "$f") tags 逗号后有空格";; esac
 done
 
-# --- 9. related / reuses.md 悬空引用（只报不修，待人工）+ reuses 第 1 列日期门（WARN 只报不计 FAIL，仿 §11 tag-drift 先例）---
+# --- 9. related / conflicts-with / reuses.md 悬空引用（只报不修，待人工）+ reuses 第 1 列日期门（WARN 只报不计 FAIL，仿 §11 tag-drift 先例）---
 for f in experiences/*.md; do
   rel=$(grep -m1 "^related:" "$f" | cut -d' ' -f2-)
   [ -z "$rel" ] && continue
   for rid in $(echo "$rel" | tr ',' ' '); do
     [ -f "experiences/$rid.md" ] || note "$(basename "$f") related 引用不存在: $rid"
+  done
+done
+for f in experiences/*.md; do
+  cw=$(grep -m1 "^conflicts-with:" "$f" | cut -d' ' -f2-)
+  [ -z "$cw" ] && continue
+  for cid in $(echo "$cw" | tr ',' ' '); do
+    [ -f "experiences/$cid.md" ] || note "$(basename "$f") conflicts-with 悬空引用: $cid"
   done
 done
 if [ -f reuses.md ]; then
