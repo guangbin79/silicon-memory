@@ -43,6 +43,8 @@ None match (trivial change, obvious rationale)? --> **No material**: append a lo
 
 扫目标模块既有条目：新结论与既有 Decisions/Strategies 结论冲突 → 禁止无标记并行新增，当场走 Supersede——新条目带 `**Supersedes:** {旧 Id}`，旧条目补 `> **Superseded by:** {新 Id} ({date})`；旧条目原文保留不 rewrite（append-first 不变），log.md 照 Step 6 追加不改写。无冲突 → 照常 append。Lint contradictions（Tier 2）是事后网，本步是写前闸。
 
+Cross-project borrow pin: when a module page ports material from another project, add a page-level line `**Source:** <upstream path> @ <hex>` — hex is the first 12 chars of the upstream file's sha256 (or the upstream git short-sha); `knowledge lint` enforces the format (`BORROW_SOURCE_FMT`).
+
 #### Module File Template
 
 Create `./docs/agents/knowledge/modules/{module-name}.md`:

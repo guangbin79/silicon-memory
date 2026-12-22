@@ -977,6 +977,24 @@ function cmdSelfcheck() {
       kl = cmdKnowledgeLint(kroot);
       ok(kl.rc === 1 && kl.out.includes('BOOTSTRAP_MISSING') && kl.out.includes('log.md'),
         'knowledge lint bootstrap: log.md 缺失 → BOOTSTRAP_MISSING rc1');
+      // 借鉴 Source pin：页级 **Source:** 行（行首可带 '> '）出现即校验格式，无行不检查；hex=上游文件 sha256 前 12 位或上游 git short-sha
+      {
+        fs.writeFileSync(path.join(kroot, 'log.md'), '# Knowledge Log\n'); // 上块 bootstrap 用例删过 log.md，恢复后本块 lint 才能干净 rc0
+        fs.writeFileSync(path.join(kroot, 'modules', 'borrow12.md'), '# B12\n\n**Source:** upstream/foo.py @ a1b2c3d4e5f6\n');
+        fs.writeFileSync(path.join(kroot, 'knowledge-index.md'), idxText + '| borrow12 | 借鉴12位 | modules/borrow12.md |\n');
+        kl = cmdKnowledgeLint(kroot);
+        ok(kl.rc === 0 && kl.out.includes('0 findings'), 'borrow source pin: 合法 12 位 sha256 前缀 → rc0');
+        fs.writeFileSync(path.join(kroot, 'modules', 'borrow40.md'), '# B40\n\n> **Source:** upstream/bar.ts @ ' + 'a'.repeat(40) + '\n');
+        fs.writeFileSync(path.join(kroot, 'knowledge-index.md'), idxText + '| borrow12 | 借鉴12位 | modules/borrow12.md |\n| borrow40 | 借鉴40位 | modules/borrow40.md |\n');
+        kl = cmdKnowledgeLint(kroot);
+        ok(kl.rc === 0 && kl.out.includes('0 findings'), 'borrow source pin: 40 位全哈希＋引用前缀 → rc0');
+        fs.writeFileSync(path.join(kroot, 'modules', 'borrow-bad.md'), '# BBad\n\n**Source:** some/path\n');
+        fs.writeFileSync(path.join(kroot, 'knowledge-index.md'), idxText + '| borrow12 | 借鉴12位 | modules/borrow12.md |\n| borrow40 | 借鉴40位 | modules/borrow40.md |\n| borrow-bad | 借鉴坏例 | modules/borrow-bad.md |\n');
+        kl = cmdKnowledgeLint(kroot);
+        ok(kl.rc === 1 && kl.out.includes('BORROW_SOURCE_FMT'), 'borrow source pin: 缺 @ 哈希 → BORROW_SOURCE_FMT rc1');
+        for (const n of ['borrow12.md', 'borrow40.md', 'borrow-bad.md']) fs.rmSync(path.join(kroot, 'modules', n));
+        fs.writeFileSync(path.join(kroot, 'knowledge-index.md'), idxText);
+      }
       // 多词中文查询：词元化 OR＋按命中词数降序（回归：整串字面匹配致多词恒空）
       fs.writeFileSync(path.join(kroot, 'modules', 'kw.md'), '# 委托\n\n广场委托协议页\n');
       fs.writeFileSync(path.join(kroot, 'modules', 'kwboth.md'), '# 缓存与委托\n\n缓存委托双词页\n');
@@ -1784,6 +1802,11 @@ function cmdKnowledgeLint(kroot) {
     for (const n of names) if (!stems.includes(n)) findings.push(`DEAD_INDEX_ENTRY 索引行 ${n} 无对应 modules/${n}.md（Tier 1：Description 前缀 [MISSING]，永不删行）`);
   }
   findings.push(...scanBrokenLinks(kroot, pages));
+  for (const p of pages) {   // 借鉴 Source pin：页级 **Source:** 行（行首可带 '> '）出现才校验，无行不检查；hex=上游文件 sha256 前 12 位或上游 git short-sha
+    const src = (readOk(p) ?? '').split('\n').filter((l) => /^(?:> )?\*\*Source:\*\*/.test(l));
+    if (src.length && !src.every((l) => /^(?:> )?\*\*Source:\*\* \S.* @ [0-9a-f]{7,40}$/.test(l)))
+      findings.push(`BORROW_SOURCE_FMT modules/${path.basename(p)} Source 行格式非法（**Source:** <上游路径> @ <hex 7-40 位>；hex=上游文件 sha256 前 12 位或上游 git short-sha）`);
+  }
   const union = ensureUnionMergeRules(kroot); // Tier 1 auto-fix：不增 findings，rc 语义不变（无 git 根＝保守跳过）
   const unionLine = union.skipped ? 'union merge rule: skipped (no git root)'
     : union.appended.length
