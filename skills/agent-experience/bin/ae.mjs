@@ -125,8 +125,17 @@ function gitCommitStore(store, id) {
       const staged = spawnSync('git', ['-C', root, 'diff', '--cached', '--quiet', '--', realStore], { encoding: 'utf8' });
       if (staged.status === 0) return; // 无新脏面（幂等重放）
       if (staged.status === 1) {
+        // U1 判例（2026-12-23 dotfiles a36de42d）：message 只写 id，夹带面（同仓其他 capture/
+        // retire 标记）审计落空——枚举 staged 面（store 相对路径＋A/M/D/R 状态），subject 帽 200
+        const st = spawnSync('git', ['-C', root, 'diff', '--cached', '--name-status', '--', realStore], { encoding: 'utf8' });
+        const storeRel = path.relative(root, realStore);
+        const scope = (st.stdout || '').split('\n').map(s => s.trim()).filter(Boolean)
+          .map(l => l.split('\t').map(p => p.startsWith(storeRel + '/') ? p.slice(storeRel.length + 1) : p).join(' '))
+          .join(', ');
+        let msg = `memory(capture): ${id}` + (scope ? ` — ${scope}` : '');
+        if (msg.length > 200) msg = msg.slice(0, 197) + '…';
         const cm = spawnSync('git', ['-C', root, '-c', `user.name=${user}`, '-c', `user.email=${user}@localhost`,
-          'commit', '-m', `memory(capture): ${id}`, '--', realStore], { encoding: 'utf8' });
+          'commit', '-m', msg, '--', realStore], { encoding: 'utf8' });
         if (cm.status === 0) return;
         note('commit', cm);
       } else note('diff', staged);

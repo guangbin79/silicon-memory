@@ -68,6 +68,11 @@ git -C "$FIX/repo" ls-files -- "$STORE" | grep -q 'skill-uses.md' \
   && git -C "$FIX/repo" show HEAD:store/skill-uses.md | grep -q 'pre-capture dirt'
 report preexisting-dirt-swept $?
 
+# 2b. U1 判例（dotfiles a36de42d）：subject 枚举 staged 面——夹带/收编文件名与状态码可见
+git -C "$FIX/repo" log -1 --format=%s | grep -q 'A skill-uses.md' \
+  && git -C "$FIX/repo" log -1 --format=%s | grep -q "$(printf '%s\n' "$out" | head -1)"
+report commit-subject-enumerates-scope $?
+
 # 3. .capture.lock 不入库（提交发生在锁内，锁文件在场）
 git -C "$FIX/repo" ls-files -- "$STORE" | grep -q '\.capture\.lock' && false || true
 report capture-lock-not-tracked $?
