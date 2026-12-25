@@ -93,6 +93,18 @@ CREATE TABLE IF NOT EXISTS distill_queue (
     created_at REAL,
     status     TEXT DEFAULT 'pending'
 );
+-- 记忆负反馈账本（append-only，零物理删除；只计数不改写正文）。
+-- 消费端发现记忆与事实不符时留痕；wrong/stale 需 reason 溯源（何者与它矛盾）。
+CREATE TABLE IF NOT EXISTS feedback (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts         REAL NOT NULL,
+    uid        TEXT NOT NULL,
+    verdict    TEXT NOT NULL,              -- wrong | stale | ok
+    reason     TEXT NOT NULL DEFAULT '',
+    harness    TEXT NOT NULL DEFAULT '',
+    session_id TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_uid ON feedback(uid);
 """
 
 VALID_KINDS = {"fact", "decision", "preference", "artifact"}
@@ -793,6 +805,74 @@ class MemoryStore:
         sql += " ORDER BY ts DESC LIMIT ? OFFSET ?"
         args += [limit, offset]
         return [dict(r) for r in self.conn.execute(sql, args)]
+
+    # ---------------- 记忆负反馈（wrong/stale/ok 账本；只计数不改写） ----------------
+
+    def record_feedback(
+        self,
+        uid: str,
+        verdict: str,
+        reason: str = "",
+        harness: str = "",
+        session_id: str = "",
+    ) -> dict:
+        """追加一条反馈，返回该 uid 的聚合计数（append-only，正文零改动）。"""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO feedback(ts, uid, verdict, reason, harness, session_id)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (time.time(), uid, verdict, reason[:500],
+                 harness[:64], session_id[:128]),
+            )
+        return self.feedback_counts([uid]).get(
+            uid, {"wrong": 0, "stale": 0, "ok": 0})
+
+    def feedback_counts(self, uids: list[str]) -> dict[str, dict]:
+        """uid→反馈计数；flagged（wrong+stale>ok）条目附最近一次 verdict/reason。
+
+        判据与 AvenoxBeyin 同款：负反馈占优才警示——单次误标不毒化检索面，
+        正向 ok 可抵消。无反馈的 uid 不出现在返回里。
+        """
+        if not uids:
+            return {}
+        marks = ",".join("?" * len(uids))
+        counts: dict[str, dict[str, int]] = {}
+        for r in self.conn.execute(
+            f"SELECT uid, verdict, COUNT(*) AS c FROM feedback"
+            f" WHERE uid IN ({marks}) GROUP BY uid, verdict",
+            uids,
+        ):
+            counts.setdefault(r["uid"], {})[r["verdict"]] = r["c"]
+        out: dict[str, dict] = {}
+        for uid, v in counts.items():
+            wrong, stale, ok = v.get("wrong", 0), v.get("stale", 0), v.get("ok", 0)
+            entry: dict = {"wrong": wrong, "stale": stale, "ok": ok}
+            if wrong + stale > ok:
+                last = self.conn.execute(
+                    "SELECT verdict, reason FROM feedback WHERE uid=?"
+                    " ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+                if last:
+                    entry["verdict"] = last["verdict"]
+                    entry["reason"] = last["reason"]
+            out[uid] = entry
+        return out
+
+    def feedback_flagged(self, limit: int = 20) -> list[dict]:
+        """负反馈占优的在库条目（deleted=0 且未被接替——退役条目不会再注入）。"""
+        rows = self.conn.execute(
+            "SELECT m.uid, m.kind, m.project,"
+            " SUM(f.verdict='wrong') AS wrong,"
+            " SUM(f.verdict='stale') AS stale,"
+            " SUM(f.verdict='ok') AS ok,"
+            " (SELECT reason FROM feedback WHERE uid=m.uid ORDER BY id DESC LIMIT 1) AS reason"
+            " FROM feedback f JOIN memories m ON m.uid = f.uid"
+            " WHERE m.deleted=0 AND m.superseded_by IS NULL"
+            " GROUP BY f.uid"
+            " HAVING SUM(f.verdict='wrong') + SUM(f.verdict='stale') > SUM(f.verdict='ok')"
+            " ORDER BY wrong + stale DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def memories_by_uids(self, uids: list[str]) -> dict[str, dict]:
         """uid→记忆摘要（注入展开/面板预览用）；未知与已删 uid 静默缺失。"""

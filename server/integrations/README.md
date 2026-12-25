@@ -7,7 +7,7 @@ harnesses reuse the shared scripts here.
 
 | Harness | Support | Wiring |
 |---|---|---|
-| opencode v2 | ✅ | in-process plugin: lifecycle hooks + native `memory_store` / `memory_recall` tools (`opencode/`) |
+| opencode v2 | ✅ | in-process plugin: lifecycle hooks + native `memory_store` / `memory_recall` / `memory_feedback` tools (`opencode/`) |
 | Claude Code | ✅ | hooks: `UserPromptSubmit` + `PreCompact` (`claude-code/`) |
 | Kimi Code | ✅ | hooks: `[[hooks]]` or plugin manifest (`kimi-code/`) |
 | dsh (DeepSeek Harness) | ✅ | cordis overlay `-insert` adapter: `agent/pre-step` recall injection + `session/event` capture drained at the awaited `session/flush` window (`dsh/`) |

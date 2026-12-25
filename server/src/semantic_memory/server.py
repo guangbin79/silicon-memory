@@ -502,6 +502,12 @@ def rest_recall(body: dict) -> dict | tuple[int, dict]:
             if low_uids:
                 filter_stats["low_score"] = len(low_uids)
                 hits = [h for h in hits if h["uid"] not in low_uids]
+    # 负反馈标注：flagged（wrong+stale>ok）条目附 local_feedback——消费端见警示再引用
+    if hits:
+        fb = store.feedback_counts([h["uid"] for h in hits])
+        for h in hits:
+            if "verdict" in fb.get(h["uid"], {}):
+                h["local_feedback"] = fb[h["uid"]]
     # 门后计时：含噪声过滤与补打分（可耗 rerank 预算）——p95/告警须覆盖真实请求时延
     _record_recall((time.perf_counter() - t0) * 1000.0)
     out = {"hits": hits, "folded": folded}
@@ -629,6 +635,41 @@ def rest_supersede(body: dict) -> dict | tuple[int, dict]:
     return {"ok": True, "uid": uid, "superseded_by": by}
 
 
+def rest_feedback(body: dict) -> dict | tuple[int, dict]:
+    """记忆负反馈端点（消费端发现记忆与事实不符时的留痕通道）。
+
+    只计数不改写正文；wrong/stale 必带 reason（何者与它矛盾）——防止
+    agent 间互相乱标；ok 为正向确认可无 reason。真正退役仍走 supersede 闸。
+    404=uid 不存在，400=verdict 非法或 reason 缺失。
+    """
+    uid, verdict = body.get("uid"), body.get("verdict")
+    if not isinstance(uid, str) or not uid:
+        return 400, {"error": "uid must be a non-empty string"}
+    if verdict not in ("wrong", "stale", "ok"):
+        return 400, {"error": "verdict must be wrong|stale|ok"}
+    reason = body.get("reason", "")
+    if not isinstance(reason, str):
+        return 400, {"error": "reason must be a string"}
+    if verdict in ("wrong", "stale") and not reason.strip():
+        return 400, {"error": f"{verdict} requires a reason (what contradicts it)"}
+    if store.conn.execute(
+            "SELECT 1 FROM memories WHERE uid=?", (uid,)).fetchone() is None:
+        return 404, {"error": "not found", "uid": uid}
+    counts = store.record_feedback(
+        uid, verdict, reason.strip(),
+        harness=str(body.get("harness", "")),
+        session_id=str(body.get("session_id", "")),
+    )
+    return {"ok": True, "uid": uid, "verdict": verdict, "counts": counts,
+            "flagged": counts["wrong"] + counts["stale"] > counts["ok"]}
+
+
+def rest_feedback_summary() -> dict:
+    """负反馈占优清单（面板/doctor 面；只读，不改动任何条目）。"""
+    flagged = store.feedback_flagged()
+    return {"flagged": flagged, "total": len(flagged)}
+
+
 def inject_report(body: dict) -> tuple[int, dict]:
     """注入遥测上报（插件/适配器信道，只追加不删除）。
 
@@ -674,6 +715,7 @@ _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _MAX_BODY_BYTES = 8 * 1024 * 1024  # 回环个人服务；嵌入文本量级远小于此
 _JSON_POST_PATHS = frozenset({
     "/recall", "/ingest", "/supersede", "/api/memory/retire", "/inject/report",
+    "/feedback",
     "/api/maintenance/purge", "/api/maintenance/backfill",
     "/api/maintenance/noise_sweep",
 })
@@ -820,6 +862,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not _authorized(self.headers):
                     return self._send_json({"error": "unauthorized"}, 401)
                 return self._send_h(api_graph(q))
+            if path == "/api/feedback/summary":
+                if not _authorized(self.headers):
+                    return self._send_json({"error": "unauthorized"}, 401)
+                return self._send_h(rest_feedback_summary())
             return self._send_json({"error": "not found"}, 404)
 
         if method == "DELETE":
@@ -869,6 +915,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     # 统一生命周期绑定：/api/memory/retire 复用 rest_supersede 同一
                     # 业务函数与响应/错误码（别名，不复制维护逻辑）
                     return self._send_h(rest_supersede(parsed))
+                if path == "/feedback":
+                    # 记忆负反馈（消费端留痕通道；wrong/stale 需 reason）
+                    return self._send_h(rest_feedback(parsed))
                 if path == "/inject/report":
                     status, payload = inject_report(parsed)
                     return self._send_json(payload, status)
@@ -1186,12 +1235,50 @@ def _cmd_supersede(argv: list[str]) -> int:
     return 0
 
 
+def _cmd_feedback(argv: list[str]) -> int:
+    """feedback 子命令：记忆负反馈人工入口（wrong/stale 需 reason；--list 看占优清单）。
+
+    与 rest_feedback 同一业务规则：只计数不改写正文；真正退役仍走 supersede 闸。
+    """
+    ap = argparse.ArgumentParser(
+        prog="feedback",
+        description="记忆负反馈：ok 相符 / wrong 失实 / stale 过时（wrong/stale 必须带 --reason）",
+    )
+    ap.add_argument("uid", nargs="?", help="目标记忆 uid")
+    ap.add_argument("verdict", nargs="?", choices=["wrong", "stale", "ok"],
+                    help="反馈判定")
+    ap.add_argument("-r", "--reason", default="", help="何者与它矛盾（wrong/stale 必填）")
+    ap.add_argument("--list", action="store_true", help="列出负反馈占优的在库条目")
+    ns = ap.parse_args(argv)
+    if ns.list:
+        rows = store.feedback_flagged()
+        print(json.dumps({"flagged": rows, "total": len(rows)}, ensure_ascii=False))
+        return 0
+    if not ns.uid or not ns.verdict:
+        ap.error("需要 uid 和 verdict（或 --list）")
+    if ns.verdict in ("wrong", "stale") and not ns.reason.strip():
+        print(json.dumps({"error": f"{ns.verdict} requires --reason (what contradicts it)"},
+                         ensure_ascii=False), file=sys.stderr)
+        return 2
+    if store.conn.execute(
+            "SELECT 1 FROM memories WHERE uid=?", (ns.uid,)).fetchone() is None:
+        print(json.dumps({"error": "not found", "uid": ns.uid}, ensure_ascii=False),
+              file=sys.stderr)
+        return 1
+    counts = store.record_feedback(ns.uid, ns.verdict, ns.reason.strip())
+    print(json.dumps({"ok": True, "uid": ns.uid, "verdict": ns.verdict,
+                      "counts": counts,
+                      "flagged": counts["wrong"] + counts["stale"] > counts["ok"]},
+                     ensure_ascii=False))
+    return 0
+
+
 # ---------------- 入口 ----------------
 
 _USAGE = """usage: semantic-memory [-h] [command]
 
 语义记忆服务（单进程）。默认命令 serve：启动 HTTP 服务（REST 面）。
-管理子命令：setup / purge / backfill / eval / golden / consolidate / distill / sweep / supersede / noise-sweep / dream（详见各 --help）。
+管理子命令：setup / purge / backfill / eval / golden / consolidate / distill / sweep / supersede / noise-sweep / dream / feedback（详见各 --help）。
 dream＝做梦（近重收敛/蒸馏冲刷/TTL/噪声四相位）：缺省 report-only 安全诊断；--apply 仅归 02:00 调度所有者，普通 agent 日常禁用。
 """
 
@@ -1201,6 +1288,7 @@ dream＝做梦（近重收敛/蒸馏冲刷/TTL/噪声四相位）：缺省 repor
 _KNOWN_COMMANDS = frozenset({
     "serve", "setup", "purge", "backfill", "eval", "golden",
     "consolidate", "distill", "sweep", "supersede", "noise-sweep", "dream",
+    "feedback",
 })
 
 
@@ -1412,6 +1500,8 @@ def main() -> None:
         return
     if cmd == "supersede":  # 人工温层退役入口（cloud.Consolidator 同款 UPDATE）
         raise SystemExit(_cmd_supersede(args[1:]))
+    if cmd == "feedback":  # 记忆负反馈：wrong/stale/ok 计数 + 占优清单（--list）
+        raise SystemExit(_cmd_feedback(args[1:]))
 
     # ---- 分层严格启动门（任务 9/R2）＋ CUDA/显存门（2026-11-09）：拒启先于端口绑定 ----
     gate = check_startup(cfg)
