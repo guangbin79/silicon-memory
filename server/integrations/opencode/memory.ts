@@ -661,6 +661,34 @@ export async function buildHeadBlock(query: string, project: string | undefined)
   return head.length ? formatBlock(head) : "";
 }
 
+/**
+ * SessionStart 负反馈汇总行（Beyin 同款一行点名）：负反馈占优（wrong+stale>ok）
+ * 的在库条目计数 + 至多 3 条 uid:reason。接在冻结头块之后一次（st.head 冻结点），
+ * 让 agent 开工即知库中有 tainted 记忆；具体条目被召回时由 ⚠feedback 标注承载。
+ * 服务不可达/空清单/超时返回空串——fail-open，绝不阻断注入。
+ */
+async function feedbackSummaryLine(): Promise<string> {
+  try {
+    const res = await fetch(`${cfg.url}/api/feedback/summary`, {
+      headers: cfg.token ? { authorization: `Bearer ${cfg.token}` } : {},
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!res.ok) return "";
+    const body = await res.json() as { flagged?: Array<{ uid: string; reason?: string }> };
+    const f = body.flagged ?? [];
+    if (!f.length) return "";
+    const head3 = f.slice(0, 3)
+      .map((x) => `${flatUid(x.uid)}: ${(x.reason ?? "").slice(0, 80)}`)
+      .join("；");
+    return `\n[memory-plugin policy] 记忆库中负反馈占优（wrong/stale 多于 ok）的记忆共 ${f.length} 条${f.length > 3 ? "（列前 3）" : ""}：${head3}。引用这些条目前必须先对照现实验证。`;
+  } catch { return ""; }
+}
+
+/** uid 防折行：元数据同款压缩（断行类压空格），防伪造列 0 行（终闸 C 册口径）。 */
+function flatUid(s: string): string {
+  return s.replace(/\r\n?|[\n\f\v\u2028\u2029\u0085]/g, " ");
+}
+
 /** 尾注落位：末条消息为 user 时插到它前面一位，否则追加末尾。
  * content 必须是 part 数组（v2 消息契约）——裸字符串会让 core 的
  * content.map 崩掉整个会话（2026-10-21 A.content.map 实证）。 */
@@ -774,6 +802,8 @@ async function control(ctx: StableCtx, options?: Record<string, unknown>): Promi
             // 是对上下文影响最持久的注入——面板须可见。
             if (st.head && !st.headReported) {
               st.headReported = true;
+              const fbLine = await feedbackSummaryLine();
+              if (fbLine) st.head += fbLine;
               reportInjection("context.head", { block: st.head, hits: [], query: q ?? "" }, project, event.sessionID);
             }
           }
