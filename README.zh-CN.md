@@ -8,7 +8,7 @@
 
 面向编码 agent 的统一记忆层。一个安装器为你的会话接好**三层记忆**——全局经验库（episodic）、项目知识库（semantic，随仓版本化）、共享语义记忆热服务——外加一个面向 agent 的统一 CLI。**数据原地不动**：安装只"接管/指向"，不迁移、不转换。
 
-> **Super Agent 三支柱**：本仓为「记忆」支柱（存算分离，记忆/状态层）。另两根：[opencode-agora](https://github.com/guangbin79/opencode-agora)（**编排**）· [coding-gates](https://github.com/guangbin79/coding-gates)（**纪律**）。协同：记忆指导决策、纪律产出验收、编排串全程。
+> **Super Agent 三支柱**：本仓为「记忆」支柱（存算分离，记忆/状态层）。另两根：[agents-agora](https://github.com/guangbin79/agents-agora)（**编排**）· [coding-gates](https://github.com/guangbin79/coding-gates)（**纪律**）。协同：记忆指导决策、纪律产出验收、编排串全程。
 
 ![Super Agent 三支柱架构](docs/img/super-agent-pillars.png)
 
@@ -27,7 +27,7 @@
 
 ## 快速开始
 
-前置：`python3` ≥ 3.11、`node`（CLI 是 bash + node 包装）、`git`；服务 venv 用 [uv](https://docs.astral.sh/uv/)。插件需 [opencode](https://opencode.ai) v2。GGUF 模型可选——没有时服务以纯 BM25 降级运行（依然可用）。配置了模型则需要 CUDA：无 GPU 或空闲显存装不下嵌入器（预估×1.2）时服务拒绝启动，原因（需多少/剩多少）经 discovery file、日志与插件/TUI 透出。
+前置：`python3` ≥ 3.11、`node`（CLI 是 bash + node 包装）、`git`；服务 venv 用 [uv](https://docs.astral.sh/uv/)。插件需 [opencode](https://opencode.ai) v2。GGUF 模型可选——没有时服务以纯 BM25 降级运行（依然可用）；配置了模型则需要 CUDA，无 GPU 或空闲显存装不下嵌入器（预估×1.2）时服务拒绝启动并透出原因。行为细节与应对见 [docs/install-notes.md](docs/install-notes.md)。
 
 ```bash
 git clone https://github.com/guangbin79/silicon-memory && cd silicon-memory
@@ -41,8 +41,6 @@ git clone https://github.com/guangbin79/silicon-memory && cd silicon-memory
 - `~/.local/bin/semantic-memory`——服务（uv venv）
 - `~/.config/opencode/skills/{agent-experience,project-compound,unified-memory}`——skill 软链
 - shell rc 补一行 `MEMORY_DATA_DIR` export（已有则零写入）
-
-CUDA 轮子共享：兄弟检出遵循对称所有者-借用者约定——先装者物理持有 `llama_cpp` CUDA 轮子，后装者 symlink 借用（如借自 `~/apply-edit-mcp/.gpu-venv`）而非重装；自装兜底走本地轮子缓存 `~/.local/backups/`。
 
 然后照常跟会话说话：
 
@@ -64,6 +62,8 @@ CUDA 轮子共享：兄弟检出遵循对称所有者-借用者约定——先�
 | 共享语义记忆（热） | 跨会话检索与自动注入 | 安装时配置（默认 `~/.silicon-memory-hotmem`） | semantic-memory 服务（SQLite＋BM25＋向量＋蒸馏） |
 
 事实向上流动：原始经验被自动捕获，蒸馏成带类型的事实，值得留作结论的被 **promote** 进项目知识页——`promote` 标记路径，`knowledge ingest` 是写页面的 LLM 过程。
+
+多个主机经 git 共享同一经验库时，`capture` 在每次 commit 后与远端机械收敛（pull --rebase＋机械冲突策略＋push；任何失败降级为仅本地，绝不阻塞捕获）——`memory sync <store>` 按需执行同样逻辑。
 
 ## 定位
 
@@ -98,7 +98,12 @@ silicon-memory CLI — 面向 agent 的指令面（声明即用，装好即在 P
 
 **面向 agent 的 CLI（独立模式）。** CLI 不是别的壳的转发——agent 侧指令（skills / AGENTS.md）直接声明 `silicon-memory memory …` 与 `silicon-memory knowledge …`。部署方治理面（practice / policy / evolution / groom）有意不在本仓。
 
-**opencode 接线。** 安装器自动部署插件与 TUI（`server/integrations/opencode/memory.ts` 与 `silicon-memory-tui/` 目录 → `~/.config/opencode/plugins/` 实体拷贝；重跑 `./install.sh` 即刷新，或手动 `cp -rfp`）。插件独自交付钩子驱动的召回 / 注入 / 自动捕获（`MEMORY_PLUGIN_AUTOSTART=1` 时自动拉起服务）**与**原生 `memory_store` / `memory_recall` 工具，无需任何 MCP 注册。其他 harness：**dsh**——worker 的 `cordis.worker.yml` insert 列表加一行（`- id: silicon-memory`、`name: <server/integrations/dsh/memory.ts 路径>`）；**pi**——设 `PI_EXTENSIONS=<server/integrations/pi/memory.ts 路径>`；其余钩子适配器（Claude Code / Kimi Code / Codex）在 [server/integrations/](server/integrations/)。dsh/pi 逐步接线（含 worker 容器内适配器文件可达性）见 [server/integrations/README.md](server/integrations/README.md#wiring-steps-dsh--pi)。注入带质量门：`/recall` 过滤历史任务回执与低于阈值的重排分（`filter_stats` 计数丢弃），门不可评估（`gate_degraded`）或 GPU 熔断（`gpu_degraded`）时插件停止自动注入——手动召回不受影响。
+**opencode 接线。** 安装器自动部署插件与 TUI；插件交付钩子驱动的召回 / 注入 / 自动捕获**与**原生 `memory_store` / `memory_recall` 工具，无需任何 MCP 注册。
+
+- **dsh**——worker 的 `cordis.worker.yml` insert 列表加一行；**pi**——设 `PI_EXTENSIONS`；逐步接线（含 worker 容器内适配器文件可达性）见 [server/integrations/README.md](server/integrations/README.md#wiring-steps-dsh--pi)
+- **Claude Code / Kimi Code / Codex**——钩子适配器在 [server/integrations/](server/integrations/)
+- `MEMORY_PLUGIN_AUTOSTART=1` 时插件自动拉起服务；插件/TUI 是部署拷贝——重跑 `./install.sh`（或手动 `cp -rfp`）即刷新
+- 注入质量门、降级行为、CUDA 轮子共享：[docs/install-notes.md](docs/install-notes.md)
 
 ## 核心能力
 
@@ -168,13 +173,19 @@ rm -rf ~/.config/opencode/plugins/silicon-memory-tui   # 装了 TUI 面板的话
 ```
 你的数据目录（`SM_EXP_STORE`、`SM_DATA_DIR`、各项目的 `docs/agents/knowledge/`）有意不动——它们是你的，不是工具的。
 
-**没有 GPU / 没有模型？** 没有模型 → 纯 BM25 运行并明确告知。配置了模型但无 CUDA（或空闲显存低于嵌入器预估×1.2）→ 服务拒绝启动，原因（需多少/剩多少 MiB）写入 discovery file（`*.server.json`）、日志与插件/TUI。嵌入器装得下而重排器装不下时，重排自动关闭（RRF 序直出）。之后把 GGUF 模型放进 `<SM_DATA_DIR>/models/`，跑一次 `semantic-memory backfill` 为存量条目补向量。
+**没有 GPU / 没有模型？** 没有模型 → 纯 BM25 运行，服务会明确告知。配置了模型但 CUDA/显存不足 → 服务拒绝启动；仅重排器装不下时重排自动关闭（RRF 序直出）。确切行为、原因透出渠道与修复（含后续加模型用的 `semantic-memory backfill`）见 [docs/install-notes.md](docs/install-notes.md)。
 
-**支持哪些 harness？** opencode v2 有进程内插件（全自动）。dsh 与 pi 各一条接线——`cordis.worker.yml` insert 一行 / `PI_EXTENSIONS` 一个 env（步骤见 [server/integrations/README.md](server/integrations/README.md)）；Claude Code 与 Kimi Code 在 [server/integrations/](server/integrations/) 有钩子适配器；任何有生命周期钩子的 harness 都能接"钩子事件 → curl localhost:8765"。CLI 与两个文件层从第一天起就与 harness 无关。
+**支持哪些 harness？** opencode v2 有进程内插件（全自动）；dsh 与 pi 各一条接线，Claude Code / Kimi Code / Codex 用 [server/integrations/](server/integrations/) 的钩子适配器。任何有生命周期钩子的 harness 都能接"钩子事件 → curl localhost:8765"——细节见 [docs/install-notes.md](docs/install-notes.md)。
 
 **我的记忆去了哪？** 哪也不去。服务只绑 localhost，模型跑在你机器上，无云、无遥测。可选的云整合通道（默认关）只向你自己配置的端点发送预过滤的近重复集合，且只收回元数据操作计划——云端生成的内容永不入库。
 
 **平台？** Linux（已验证）。macOS：未验证——CLI 与纯 BM25 服务可移植，CUDA 向量轮子是本地 Linux 资产。Windows：走 WSL。
+
+## 文档
+
+- [docs/install-notes.md](docs/install-notes.md)——CUDA 轮子共享、各 harness 接线细节、无 GPU 行为与 backfill
+- [server/README.md](server/README.md)——HTTP API 与约 30 个 `MEMORY_*` 配置变量
+- [server/integrations/README.md](server/integrations/README.md)——各 harness 适配器与逐步接线
 
 ## License
 

@@ -8,7 +8,7 @@
 
 Unified memory for coding agents. One installer wires **three memory layers** into your session — global experience (episodic), project knowledge (semantic, in-repo), and a hot semantic-memory service — with one agent-facing CLI. **Data stays where it lives**: installation only points to it, never migrates or converts.
 
-> **Super Agent pillars**: this repo is the **memory** pillar (store/compute separation, the memory/state layer). The other two: [opencode-agora](https://github.com/guangbin79/opencode-agora) (**orchestration**) · [coding-gates](https://github.com/guangbin79/coding-gates) (**discipline**). Synergy: memory feeds decisions, discipline produces acceptance, orchestration strings the loop.
+> **Super Agent pillars**: this repo is the **memory** pillar (store/compute separation, the memory/state layer). The other two: [agents-agora](https://github.com/guangbin79/agents-agora) (**orchestration**) · [coding-gates](https://github.com/guangbin79/coding-gates) (**discipline**). Synergy: memory feeds decisions, discipline produces acceptance, orchestration strings the loop.
 
 ![Super Agent pillars architecture](docs/img/super-agent-pillars.png)
 
@@ -27,7 +27,7 @@ The difference in one line: **the session forgets; the store doesn't.** Native c
 
 ## Quick Start
 
-Prerequisites: `python3` ≥ 3.11, `node` (the CLI is a bash + node wrapper), `git`; [uv](https://docs.astral.sh/uv/) for the service venv. [opencode](https://opencode.ai) v2 for the plugin. GGUF models are optional — without them the service runs BM25-only (still useful). With models configured, CUDA is required: on no-GPU machines, or when free VRAM can't fit the embedder (estimate ×1.2), the service refuses to start and surfaces the reason (needed vs free MiB) via the discovery file, the log, and the plugin/TUI.
+Prerequisites: `python3` ≥ 3.11, `node` (the CLI is a bash + node wrapper), `git`; [uv](https://docs.astral.sh/uv/) for the service venv. [opencode](https://opencode.ai) v2 for the plugin. GGUF models are optional — without them the service runs BM25-only (still useful); with models configured, CUDA is required, and the service refuses to start when free VRAM can't fit the embedder (estimate ×1.2). Behavior details and workarounds: [docs/install-notes.md](docs/install-notes.md).
 
 ```bash
 git clone https://github.com/guangbin79/silicon-memory && cd silicon-memory
@@ -41,8 +41,6 @@ The installer is idempotent (re-run any time, zero side effects) and leaves:
 - `~/.local/bin/semantic-memory` — the service (uv venv)
 - `~/.config/opencode/skills/{agent-experience,project-compound,unified-memory}` — skill symlinks
 - one `MEMORY_DATA_DIR` export appended to your shell rc (skipped if already present)
-
-CUDA wheel sharing: sibling installs follow a symmetric owner-borrower (所有者-借用者) convention — whoever installs first physically holds the `llama_cpp` CUDA wheel; later installs borrow (借用) it by symlink (e.g. from `~/apply-edit-mcp/.gpu-venv`) instead of reinstalling; self-install falls back to the local wheel cache at `~/.local/backups/`.
 
 Now just talk to your session as usual:
 
@@ -63,7 +61,9 @@ Update path: `git pull && ./install.sh` — the CLI and skills are symlinks into
 | Global experience (episodic) | raw task experience, portable across projects | configured at install (default `~/.agent-experiences`) | agent-experience skill + `memory capture` |
 | Shared semantic memory (hot) | cross-session recall & automatic injection | configured at install (default `~/.silicon-memory-hotmem`) | semantic-memory service (SQLite + BM25 + vectors + distillation) |
 
-Facts flow uphill: raw experience is captured automatically, gets distilled into typed facts, and the ones worth keeping as conclusions are **promoted** into the project's knowledge pages — `promote` marks the path, `knowledge ingest` is the LLM process that writes the page. When several hosts share one experience store over git, `capture` mechanically converges with the remote after each commit (pull --rebase + mechanical conflict strategy + push; any failure degrades to local-only and never blocks capture) — `memory sync <store>` runs the same logic on demand.
+Facts flow uphill: raw experience is captured automatically, gets distilled into typed facts, and the ones worth keeping as conclusions are **promoted** into the project's knowledge pages — `promote` marks the path, `knowledge ingest` is the LLM process that writes the page.
+
+When several hosts share one experience store over git, `capture` mechanically converges with the remote after each commit (pull --rebase + mechanical conflict strategy + push; any failure degrades to local-only and never blocks capture) — `memory sync <store>` runs the same logic on demand.
 
 ## Where It Sits
 
@@ -98,7 +98,12 @@ silicon-memory CLI — the agent-facing face (declare it, it's on PATH)
 
 **Agent-facing CLI (standalone model).** The CLI is not a shell through something else — agent-side instructions (skills / AGENTS.md) declare `silicon-memory memory …` and `silicon-memory knowledge …` directly. Deployment-side governance faces (practice / policy / evolution / groom) are intentionally not in this repo.
 
-**opencode wiring.** The installer deploys the plugin and TUI automatically (`server/integrations/opencode/memory.ts` and the `silicon-memory-tui/` directory → `~/.config/opencode/plugins/` as real copies; re-run `./install.sh` to refresh, or manually `cp -rfp`). The plugin alone delivers hook-driven recall / injection / auto-capture (with `MEMORY_PLUGIN_AUTOSTART=1` service spawn) **and** the native `memory_store` / `memory_recall` tools. No MCP registration needed. Other harnesses: **dsh** — one line in the worker's `cordis.worker.yml` insert list (`- id: silicon-memory`, `name: <path to server/integrations/dsh/memory.ts>`); **pi** — set `PI_EXTENSIONS=<path to server/integrations/pi/memory.ts>`; the remaining hook adapters (Claude Code / Kimi Code / Codex) live in [server/integrations/](server/integrations/). Step-by-step dsh/pi wiring — including making the adapter files reachable inside worker containers — in [server/integrations/README.md](server/integrations/README.md#wiring-steps-dsh--pi). Injection is quality-gated: `/recall` filters legacy task receipts and below-threshold rerank scores (`filter_stats` counts the drops), and when the gate cannot be evaluated (`gate_degraded`) or the GPU breaker trips (`gpu_degraded`) the plugin stops auto-injecting — manual recall keeps working.
+**opencode wiring.** The installer deploys the plugin and TUI automatically; the plugin delivers hook-driven recall / injection / auto-capture **and** the native `memory_store` / `memory_recall` tools — no MCP registration needed.
+
+- **dsh** — one line in the worker's `cordis.worker.yml` insert list; **pi** — set `PI_EXTENSIONS`; step-by-step (incl. making the adapter files reachable inside worker containers) in [server/integrations/README.md](server/integrations/README.md#wiring-steps-dsh--pi)
+- **Claude Code / Kimi Code / Codex** — hook adapters in [server/integrations/](server/integrations/)
+- `MEMORY_PLUGIN_AUTOSTART=1` lets the plugin spawn the service; plugin/TUI are deployed copies — re-run `./install.sh` (or `cp -rfp`) to refresh
+- Injection quality gate, degradation behavior, CUDA wheel sharing: [docs/install-notes.md](docs/install-notes.md)
 
 ## Highlights
 
@@ -168,13 +173,19 @@ rm -rf ~/.config/opencode/plugins/silicon-memory-tui   # if you installed the TU
 ```
 Your data directories (`SM_EXP_STORE`, `SM_DATA_DIR`, and every project's `docs/agents/knowledge/`) are intentionally left alone — they are yours, not the tool's.
 
-**No GPU / no models?** No models → BM25-only, and it tells you so. Models configured but no CUDA (or free VRAM below the embedder estimate ×1.2) → the service refuses to start and surfaces the reason (needed vs free MiB) in the discovery file (`*.server.json`), the server log, and the plugin/TUI. When the embedder fits but the reranker doesn't, rerank auto-disables (RRF order, no rerank). Add GGUF models to `<SM_DATA_DIR>/models/` later and run `semantic-memory backfill` once to vectorize existing entries.
+**No GPU / no models?** No models → BM25-only, and it tells you so. Models configured but CUDA/VRAM short → the service refuses to start, and rerank auto-disables when only the reranker doesn't fit. Exact behavior, where the reason is surfaced, and fixes (incl. `semantic-memory backfill` for adding models later): [docs/install-notes.md](docs/install-notes.md).
 
-**Which harnesses work?** opencode v2 gets the in-process plugin (automatic). dsh and pi wire with one entry each — a `cordis.worker.yml` insert line / a `PI_EXTENSIONS` env (steps in [server/integrations/README.md](server/integrations/README.md)); Claude Code and Kimi Code get hook adapters in [server/integrations/](server/integrations/); any harness with lifecycle hooks can wire "hook event → curl localhost:8765". The CLI and both file layers are harness-agnostic from day one.
+**Which harnesses work?** opencode v2 gets the in-process plugin (fully automatic); dsh and pi wire with one entry each, and Claude Code / Kimi Code / Codex use the hook adapters in [server/integrations/](server/integrations/). Any harness with lifecycle hooks can wire "hook event → curl localhost:8765" — details in [docs/install-notes.md](docs/install-notes.md).
 
 **Where does my memory go?** Nowhere. The service binds to localhost, models run on your machine, there is no cloud and no telemetry. The optional cloud-consolidation channel (off by default) sends a pre-filtered near-duplicate set to an endpoint you configure and accepts back only a metadata plan — no cloud-generated content is ever stored.
 
 **Platforms?** Linux (verified). macOS: unverified — the CLI and the BM25-only service are portable, the CUDA vector wheel is a local Linux asset. Windows: WSL.
+
+## Documentation
+
+- [docs/install-notes.md](docs/install-notes.md) — CUDA wheel sharing, harness wiring details, GPU-less behavior and backfill
+- [server/README.md](server/README.md) — HTTP API and the ~30 `MEMORY_*` configuration variables
+- [server/integrations/README.md](server/integrations/README.md) — per-harness adapters and step-by-step wiring
 
 ## License
 
