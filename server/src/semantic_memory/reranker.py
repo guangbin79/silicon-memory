@@ -195,6 +195,8 @@ class Reranker:
                 if time.monotonic() > deadline:
                     # 预算核算修正（ag-6b330eaa）：超预算保已核算前缀，不再整体
                     # 丢弃——弃掉的分会被 gate 侧新预算重算一遍（双倍开销）
+                    log.warning("rerank 预算耗尽：保留已核算 %d/%d 候选",
+                                len(scored), len(candidates))
                     break
                 try:
                     # 仅推理纳入 GPU 重建边界：纯 Python 打分错误不应触发永久 CPU 降级
