@@ -294,6 +294,8 @@ interface SessionState {
   lastInjectHash: string;
   /** 冻结头块字节：undefined=未计算（服务不可达时下个钩子重试），""=已算且为空 */
   head: string | undefined;
+  /** 静态经验纪律行：每会话首钩子注入一次（组件规则随组件，承接 AGENTS.md 经验记忆节退役） */
+  ops: string | undefined;
   /** 头块已上报标记：冻结头块对上下文影响最持久，须单独上报一次供面板展示 */
   headReported?: boolean;
   chatSeen?: Set<string>;
@@ -305,7 +307,7 @@ export function stateOf(sessionID: unknown): SessionState {
   const sid = String(sessionID ?? "default");
   let st = sessions.get(sid);
   if (!st) {
-    st = { lastInjectHash: "", head: undefined };
+    st = { lastInjectHash: "", head: undefined, ops: undefined };
     sessions.set(sid, st);
   }
   return st;
@@ -336,6 +338,11 @@ interface Hit {
 function sanitizeMemory(text: string): string {
   return text.replace(/<\/?semantic-memory[^>]*>/gi, "");
 }
+
+/** 静态经验纪律（每会话首钩子注入一次）：组件规则随组件——承接全局 AGENTS.md「经验记忆」节退役
+ * （2026-12-29 裁定：harness 组件契约不驻用户全局 AGENTS.md，否则跨使用者漂移）。 */
+const OPS_DISCIPLINE =
+  "[memory-plugin policy] 经验记忆纪律：任务后踩 bug/有权衡决策/可复用坑位（三信号任一）MUST 用 memory_store capture（例行跳过、偏向 capture；观察类自动转正）；中途缺环境先验先 memory_recall 定向查（凭据命中即用，约束命中先确认再执行，零命中照常）；收尾沉淀由 settle-auto 插件代跑 settle，LLM 仅按 agent_actions 裁决 capture-if-signaled/ingest-if-material，无信号不保存；退役/升华走公开控制面 silicon-memory retire/promote，旧口 supersede/promote 只作内部适配器勿直调；批处理流对既有 experience 文件只读，改写须 CAS 校验 mtime/哈希，增量一律新 capture。";
 
 export function formatBlock(hits: Hit[]): string {
   let out =
@@ -808,6 +815,10 @@ async function control(ctx: StableCtx, options?: Record<string, unknown>): Promi
             }
           }
           if (st.head) event.system.push({ type: "text", text: st.head });
+          if (st.ops === undefined) {
+            st.ops = OPS_DISCIPLINE;
+            event.system.push({ type: "text", text: st.ops });
+          }
           const r = await recallBlock(recentUserText(event), project, st);
           if (r) {
             if (cfg.injectPosition === "system") {
