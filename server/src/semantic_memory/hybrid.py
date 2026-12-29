@@ -89,8 +89,12 @@ def hybrid_recall(
     # 门限：余弦地板作用于全部命中（词面过、语义不过的条目出局）
     # shortcut: 地板仅在 cos_map 非空（查询向量可用）时生效；纯 BM25 回退（嵌入
     # 缺失/失败）不受门限；混合场景下无向量条目 cos 缺省 0.0 必出局，backfill 修复
+    # fail-open（ag-6b330eaa）：地板清零（全部 cos < 门限，含零向量退化查询）时保
+    # pre-floor 融合序——任一层降级不得把召回归零，FTS 词面证据保底
     if min_cosine > 0 and cos_map:
-        fused = [(u, s) for u, s in fused if cos_map.get(u, 0.0) >= min_cosine]
+        kept = [(u, s) for u, s in fused if cos_map.get(u, 0.0) >= min_cosine]
+        if kept:
+            fused = kept
 
     # 遥测反哺：注入次数弱先验（counts 顺带透出为 hit 的 injections 字段）
     inj_counts: dict[str, int] = {}

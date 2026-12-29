@@ -49,7 +49,7 @@ class MockRerankModel:
 
     def create_completion(self, prompt, max_tokens=1, temperature=0.0, **_):
         self.prompts.append(prompt)
-        if self.delay:
+        if self.delay and "<Document>:" in prompt:  # delay 只建模文档推理（加载探针即刻返回）
             time.sleep(self.delay)
         if "<Document>:" not in prompt:  # 加载探针
             self.n_tokens, self.scores = 1, [[0.0, -0.7, -0.7]]
@@ -174,17 +174,19 @@ def test_one_side_dominant_orders_by_present_side(monkeypatch, gguf):
     assert scores["u_yes"] > 0.5 > scores["u_no"]  # 在场侧占优
 
 
-def test_budget_timeout_returns_none(monkeypatch, gguf):
+def test_budget_timeout_returns_scored_prefix(monkeypatch, gguf):
+    """预算核算修正（ag-6b330eaa）：超预算不再整体丢弃——保留已核算前缀分数。"""
     mock = MockRerankModel(delay=0.3)  # 单次推理就吃满预算
     rr = make_reranker(monkeypatch, gguf, mock, budget_ms=50)
     result = rr.rerank("q", [("u1", "a"), ("u2", "b")])
-    assert result is None  # 超预算整体 fail-open
+    assert result is not None
+    assert [uid for uid, _ in result] == ["u1"]  # 首条已核算保留，次条超时弃
 
 
 def test_budget_exhausted_by_load_skips_inference(monkeypatch, gguf):
     mock = MockRerankModel()
     rr = make_reranker(monkeypatch, gguf, mock, budget_ms=0)  # 含加载的预算即耗尽
-    assert rr.rerank("q", [("u1", "a")]) is None
+    assert rr.rerank("q", [("u1", "a")]) == []  # 零核算：空列表（非 None，调用方照常 fail-open）
     assert all("<Document>:" not in p for p in mock.prompts)  # 一次推理都没跑
 
 

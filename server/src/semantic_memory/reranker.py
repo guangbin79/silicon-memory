@@ -6,8 +6,9 @@ user 携带 <Instruct>/<Query>/<Document>（文档截 512 字符），助手侧�
 提示词前缀 KV 复用），事后按 yes/no 判别 token id 直读 scores 采样分布行，
 两类边际 softmax 得 0~1 相关分。避开 logprobs=N 后处理病灶（0.3.35 对每
 个提示词 token 做 top-K+逐项 detokenize，实测 ~270ms/候选；本路径 GPU
-实测 13ms/候选、20 候选 263ms——预算 500ms 内）。词表缺判别 token、预算
-超时、任何异常 → 整体返回 None（fail-open，调用方保持 RRF 序直出）。
+实测 13ms/候选、20 候选 263ms——预算 500ms 内）。词表缺判别 token、任何异常 →
+整体返回 None；预算耗尽 → 保留已核算前缀分数，部分结果照常参与排序
+（fail-open，调用方保持 RRF 序直出）。
 
 加载生命周期与 embedder.py 同规格：懒加载（经 ModelSlot，与 Distiller
 分时互斥）、cuda 默认 → 探针推理 → nvidia-smi PID 校验（识别静默 CPU
@@ -59,10 +60,6 @@ def format_prompt(instruction: str, query: str, doc: str) -> str:
 
 class _GpuInferenceError(Exception):
     """GPU 推理失败（触发 CPU 重建、整次调用重试一次）。"""
-
-
-class _BudgetExceeded(Exception):
-    """超预算信号（fail-open）。"""
 
 
 class Reranker:
@@ -195,8 +192,10 @@ class Reranker:
         # 解码即 CUDA error/GGML abort——2026-10-21 四类崩溃审计的机制结论）
         with gpu_breaker.INFER_LOCK:
             for uid, content in candidates:
-                if time.monotonic() > deadline:  # 每次推理前检查，超时整体 fail-open
-                    raise _BudgetExceeded
+                if time.monotonic() > deadline:
+                    # 预算核算修正（ag-6b330eaa）：超预算保已核算前缀，不再整体
+                    # 丢弃——弃掉的分会被 gate 侧新预算重算一遍（双倍开销）
+                    break
                 try:
                     # 仅推理纳入 GPU 重建边界：纯 Python 打分错误不应触发永久 CPU 降级
                     resp = self._infer(model, format_prompt(self._instruct, query, content))
@@ -217,7 +216,7 @@ class Reranker:
         """按相关分降序重排候选；任何失败路径 → None（fail-open）。
 
         预算覆盖整次调用（含首叫时的模型槽加载耗时）；deadline 在每次推理
-        前检查，超预算整体返回 None，模型留在槽内供后续调用命中。
+        前检查，超预算保留已核算前缀分数，模型留在槽内供后续调用命中。
         """
         if not self.available or not candidates:
             return None

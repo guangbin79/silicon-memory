@@ -141,6 +141,47 @@ def test_rerank_fail_open(store, no_embedder):
     ]  # reranker=None → RRF 序
 
 
+def test_rerank_empty_scored_fail_open(store, no_embedder):
+    """rerank 返回空列表（预算耗尽零核算）→ 与 None 同路：保 RRF 序直出。"""
+    uid_a, uid_b = _pair_store(store)
+    rr = _StubReranker([])
+    out = hybrid_recall(store, no_embedder, "共同词 乙独有词", limit=5, reranker=rr)
+    assert [h["uid"] for h in out] == [uid_b, uid_a]
+
+
+class _DegenerateEmbedder:
+    """vec 层退化形态：查询嵌入非 None 但为零向量——cos_map 全零且非空。"""
+
+    available = True
+    device = "cpu"
+
+    def __init__(self, dim: int = 8):
+        self.dim = dim
+
+    def embed_query(self, text):
+        return np.zeros(self.dim, dtype=np.float32)
+
+
+def test_dual_degradation_recall_nonempty(store):
+    """Req: ag-6b330eaa A1——双降级（vec 层退化＋rerank 预算超限）recall 非空。
+
+    零向量查询使 cos_map 全零非空：地板（0.45）若无清零保护会杀光全部
+    BM25 命中（base 行为＝零命中）；rerank 预算超限返回 None 保 RRF 序。
+    契约：任一层降级不得把召回归零，FTS 词面证据保底。
+    """
+    dim = 8
+    emb = _DegenerateEmbedder(dim)
+    uid = store.store(
+        "ftpuser 密码 password 192.168.1.100 ftp 备份要点", kind="fact",
+        embedding=np.zeros(dim, dtype=np.float32),
+    )
+
+    rr = _StubReranker(None)  # 预算超限 → fail-open None
+    hits = hybrid_recall(store, emb, "ftpuser 密码", limit=5,
+                         min_cosine=0.45, max_cosine=1.0, reranker=rr)
+    assert uid in {h["uid"] for h in hits}
+
+
 def test_reranked_flag_marks_current_query_rerank_scores(store, no_embedder):
     """hit.reranked=True 标记分数来自本次查询重排（score=重排分）；
     无 reranker / rerank 失败（None）→ 字段缺省不出现（RRF 分非相关分）。"""
