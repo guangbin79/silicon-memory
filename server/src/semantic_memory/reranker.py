@@ -215,7 +215,8 @@ class Reranker:
         query: str,
         candidates: list[tuple[str, str]],
     ) -> list[tuple[str, float]] | None:
-        """按相关分降序重排候选；任何失败路径 → None（fail-open）。
+        """按相关分降序重排候选；异常/加载失败 → None（fail-open）；预算耗尽
+        → 已核算前缀分数（零核算为空列表，非 None）。
 
         预算覆盖整次调用（含首叫时的模型槽加载耗时）；deadline 在每次推理
         前检查，超预算保留已核算前缀分数，模型留在槽内供后续调用命中。
