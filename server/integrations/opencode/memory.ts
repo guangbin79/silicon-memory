@@ -223,6 +223,37 @@ export function setKnowledgeRunner(fn: KnowledgeRunner | null): void {
   knowledgeRunner = fn ?? defaultKnowledgeRunner;
 }
 
+/** 输出上限（字符）：超限先投影重建（v2，修宽词元 JSON 腰斩），非 JSON 才退字节截断。 */
+const KNOWLEDGE_OUT_MAX = 8000;
+
+/**
+ * 超限投影重建：experiences 截前 10 条、knowledge/knowledge_root 全量保留，注记内嵌
+ * _projected 字段（保持输出可 JSON.parse——外挂尾注会重演腰斩）。knowledge 层自身
+ * 巨大时尾部整条丢弃至适配；清空仍不适配 → null 退上游字节截断（实践不可达：
+ * experiences 定型结构封顶 10 条 ≤3KB）。
+ */
+function projectKqOutput(out: string): string | null {
+  // any：JSON.parse 返回 any，CLI 输出 schema 字段不定，逐字段窄化需多处断言（post() 返回面同惯例）
+  let obj: any;
+  try { obj = JSON.parse(out); } catch { return null; }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  const exps = Array.isArray(obj.experiences) ? obj.experiences : [];
+  const knTotal = Array.isArray(obj.knowledge) ? obj.knowledge.length : null;
+  const kn = knTotal === null ? obj.knowledge : obj.knowledge.slice();
+  const build = (knArr: unknown, knText: string): string => JSON.stringify({
+    ...obj,
+    experiences: exps.slice(0, 10),
+    knowledge: knArr,
+    _projected: `experiences 前 ${Math.min(exps.length, 10)} 条/共 ${exps.length} 条${knText}`,
+  });
+  let s = build(kn, knTotal === null ? "" : `，knowledge ${knTotal} 条全量保留`);
+  while (s.length > KNOWLEDGE_OUT_MAX && knTotal !== null && kn.length > 0) {
+    kn.pop();
+    s = build(kn, `，knowledge 留 ${kn.length}/共 ${knTotal} 条`);
+  }
+  return s.length > KNOWLEDGE_OUT_MAX ? null : s;
+}
+
 /** knowledge_query 工具体：空 query/CLI 缺失/超时/非零一律返回错误串，绝不 throw。 */
 export async function knowledgeQuery(query: unknown, scope?: string): Promise<string> {
   const q = typeof query === "string" ? query.trim() : "";
@@ -230,7 +261,9 @@ export async function knowledgeQuery(query: unknown, scope?: string): Promise<st
   try {
     const out = (await knowledgeRunner(q, scope)).trim();
     if (!out) return "knowledge query 零命中";
-    return out.length > 8000 ? out.slice(0, 8000) + "（截断——收窄 query 词元或缩 scope 重查）" : out;
+    if (out.length <= KNOWLEDGE_OUT_MAX) return out;
+    // 投影属呈现层渲染（仓内 mailQuestion flatQuestion 同款惯例），不破插件零智能约束
+    return projectKqOutput(out) ?? out.slice(0, KNOWLEDGE_OUT_MAX) + "（截断——收窄 query 词元或缩 scope 重查）";
   } catch (e) {
     return `knowledge query 失败：${e instanceof Error ? e.message : String(e)} ${KQ_HINT}`;
   }

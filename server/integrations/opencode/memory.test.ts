@@ -262,4 +262,45 @@ describe("knowledge_query（跨项目知识/经验检索薄壳）", () => {
       setKnowledgeRunner(null)
     }
   })
+
+  test("kq-project: >8000 字符合法 JSON → 投影重建（可解析＋knowledge 全量＋experiences ≤10＋条数注记）", async () => {
+    const raw = JSON.stringify({
+      experiences: Array.from({ length: 20 }, (_, i) => ({ file: `e${i}.md`, title: `经验${i}`, pad: "x".repeat(400) })),
+      knowledge: [{ file: "docs/agents/knowledge/a.md", title: "知识A" }, { file: "docs/agents/knowledge/b.md", title: "知识B" }],
+      knowledge_root: "/tmp/kroot",
+    })
+    setKnowledgeRunner(async () => raw)
+    try {
+      const out = await knowledgeQuery("任意词")
+      const parsed = JSON.parse(out) // 投影后仍可解析（注记内嵌，不腰斩）
+      expect(parsed.knowledge).toHaveLength(2) // knowledge 全量保留
+      expect(parsed.knowledge.map((k: any) => k.title)).toEqual(["知识A", "知识B"])
+      expect(parsed.knowledge_root).toBe("/tmp/kroot")
+      expect(parsed.experiences.length).toBeLessThanOrEqual(10)
+      expect(parsed._projected).toContain("前 10 条/共 20 条")
+      expect(parsed._projected).toContain("knowledge 2 条全量保留")
+    } finally {
+      setKnowledgeRunner(null)
+    }
+  })
+
+  test("kq-project-trim: knowledge 层自身超限 → 尾部整条丢弃至适配（注记留 X/共 Y）", async () => {
+    setKnowledgeRunner(async () => JSON.stringify({ experiences: [], knowledge: Array.from({ length: 6 }, (_, i) => ({ file: `k${i}.md`, pad: "x".repeat(2000) })) }))
+    try {
+      const parsed = JSON.parse(await knowledgeQuery("任意词"))
+      expect(parsed.knowledge.length).toBeLessThan(6)
+      expect(parsed._projected).toContain(`留 ${parsed.knowledge.length}/共 6 条`)
+    } finally {
+      setKnowledgeRunner(null)
+    }
+  })
+
+  test("kq-project-unfit: 清空 knowledge 仍超限 → 退字节截断（含「截断」提示）", async () => {
+    setKnowledgeRunner(async () => JSON.stringify({ experiences: [{ pad: "x".repeat(9000) }], knowledge: [] }))
+    try {
+      expect(await knowledgeQuery("任意词")).toContain("截断")
+    } finally {
+      setKnowledgeRunner(null)
+    }
+  })
 })
