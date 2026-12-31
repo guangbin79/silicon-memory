@@ -57,7 +57,7 @@ description: |
 | `silicon-memory memory cards` / `score` / `verify` | 呈批卡／技能评分／锚点抽查 | `ae.mjs cards/score/verify-anchors` |
 | `silicon-memory memory lint <store>` | 经验库跨文件检查 | `lint/lint.sh`（已升格为子命令） |
 | `silicon-memory knowledge query "<词>"` | **跨层检索**：experiences＋modules/*.md＋knowledge-index.md，输出 {experiences,knowledge,knowledge_root} | `ae.mjs knowledge query` |
-| `silicon-memory knowledge lint` | 知识库机械检查（只读报告，发现即 rc1） | `ae.mjs knowledge lint` |
+| `silicon-memory knowledge lint` | 知识库机械检查（只读报告，发现即 rc1；--fix 显式修复） | `ae.mjs knowledge lint` |
 | `silicon-memory knowledge ingest` | 打印 ingest runbook（ingest 本身是 agent 过程，无脚本入口） | project-compound skill |
 
 > 治理类命令（practice／policy／evolution／groom／mount／constitution）属部署方私有 CLI，不在本仓范围。
@@ -68,7 +68,7 @@ description: |
 
 ## Lint 分工（机械面 vs 语义面）
 
-- **机械面（`silicon-memory knowledge lint`，ae.mjs 只读）**：Tier 1 索引双向一致（INDEX_GAP／DEAD_INDEX_ENTRY）＋bootstrap 在场（BOOTSTRAP_MISSING）＋Tier 2 相对 md 断链（BROKEN_LINK）。发现即 rc1 逐项点名，不写不修。
+- **机械面（`silicon-memory knowledge lint`，ae.mjs 只读）**：Tier 1 索引双向一致（INDEX_GAP／DEAD_INDEX_ENTRY）＋bootstrap 在场（BOOTSTRAP_MISSING）＋Tier 2 相对 md 断链（BROKEN_LINK）。发现即 rc1 逐项点名，不写不修；--fix 显式修复（union 规则等）。
 - **语义面（project-compound Lint 过程，agent 执行）**：Tier 1 auto-fix（补 (no summary) 占位行／[MISSING] 前缀／索引同步）、Tier 2 判断项（矛盾/过期/asymmetric supersede/dead Source）、Tier 3（orphan/gaps）＋log.md 落档。机械面发现的问题按该过程修复。
 
 ## Related Docs

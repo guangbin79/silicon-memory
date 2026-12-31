@@ -1091,8 +1091,11 @@ function cmdSelfcheck() {
         fs.mkdirSync(path.join(foreign, '.git'), { recursive: true }); // 标记目录使 foreign 成 git 根：钉 lint --scope 不写（终闸 C 册复现面）
         const dBefore = treeDigest(foreign);
         sr = main(['--store', fixture, 'knowledge', 'lint', '--scope', foreign]);
-        ok(sr.rc === 0 && sr.out.includes('read-only --scope') && treeDigest(foreign) === dBefore,
+        ok(sr.rc === 0 && sr.out.includes('read-only') && treeDigest(foreign) === dBefore,
           'scope lint 只读: lint --scope 外仓跳过 auto-fix，树字节级不变');
+        sr = main(['--store', fixture, 'knowledge', 'lint', '--scope', foreign, '--fix']);
+        ok(sr.rc === 0 && sr.out.includes('read-only') && treeDigest(foreign) === dBefore,
+          'lint --scope 只读优先: --fix 与 --scope 同给 → 只读优先 --fix 忽略，外仓树字节级不变');
         fs.rmSync(foreign, { recursive: true, force: true });
       }
 
@@ -1157,11 +1160,39 @@ function cmdSelfcheck() {
         fs.writeFileSync(path.join(knogit, 'modules', 'auth.md'), '# Auth\n');
         fs.writeFileSync(path.join(knogit, 'modules', 'cache.md'), '# Cache\n');
         const skipRes = ensureUnionMergeRules(knogit);
-        const klSkip = cmdKnowledgeLint(knogit);
+        const klSkip = cmdKnowledgeLint(knogit, true);   // 显式 fix：测 no-git-root 跳过分支（默认已只读，不走此分支）
         ok(skipRes.appended.length === 0 && !fs.existsSync(path.join(nogit, '.gitattributes'))
           && klSkip.rc === 0 && klSkip.out.includes('union merge rule: skipped (no git root)'),
           'union rule skip: 上行无 .git → 跳过零写入且 lint rc 不变');
         fs.rmSync(nogit, { recursive: true, force: true });
+
+        // lint 默认只读（--fix opt-in）：自有仓（真 .git＋缺 union 规则）默认调用零写入、findings 照报；显式 --fix 经 dispatch 才落盘
+        const rrepo = path.join(fixture, 'ro-repo');
+        spawnSync('git', ['init', '--quiet', rrepo], { stdio: 'ignore' });
+        const rk = path.join(rrepo, 'docs', 'agents', 'knowledge');
+        fs.mkdirSync(path.join(rk, 'modules'), { recursive: true });
+        fs.writeFileSync(path.join(rk, 'knowledge-index.md'), idxText);
+        fs.writeFileSync(path.join(rk, 'log.md'), '# Knowledge Log\n');
+        fs.writeFileSync(path.join(rk, 'modules', 'auth.md'), '# Auth\n');
+        fs.writeFileSync(path.join(rk, 'modules', 'cache.md'), '# Cache\n');
+        fs.writeFileSync(path.join(rk, 'modules', 'ghost.md'), '# Ghost\n');   // 缺索引行 → findings 照报
+        const klRo = cmdKnowledgeLint(rk);
+        ok(klRo.rc === 1 && klRo.out.includes('INDEX_GAP') && klRo.out.includes('skipped (read-only)')
+          && !fs.existsSync(path.join(rrepo, '.gitattributes')),
+          'lint 默认只读: 自有仓缺 union 规则默认调用零写入（.gitattributes 不落盘）且 findings 照报');
+        const kpSaved = process.env.AE_KNOWLEDGE_PATH;
+        process.env.AE_KNOWLEDGE_PATH = rk;
+        let srFix;
+        try {
+          srFix = main(['--store', fixture, 'knowledge', 'lint', '--fix']);
+        } finally {   // 同 GIT_CONFIG_GLOBAL 恢复模式（try/finally）；undefined 赋值会铸成 "undefined" 串，须 delete
+          if (kpSaved === undefined) delete process.env.AE_KNOWLEDGE_PATH; else process.env.AE_KNOWLEDGE_PATH = kpSaved;
+        }
+        ok(srFix.rc === 1 && srFix.out.includes('appended(') && fs.existsSync(path.join(rrepo, '.gitattributes')),
+          'lint --fix 显式修复: dispatch 显式旗标才落 union 规则（findings 照报不阻修复）');
+        ok(main(['--store', fixture, 'knowledge', 'lint', '--fix=true']).rc === 2,
+          'lint --fix 等号形式: --fix=true 未识别 → rc2 不静默只读（防静默错解析）');
+        fs.rmSync(rrepo, { recursive: true, force: true });
 
         // 范围 A 自动 commit：真 git init 夹具——追加成功恰 1 commit、subject 严格相等、只含 .gitattributes、二次 lint 零新 commit
         const grepo = path.join(fixture, 'autocommit-repo');
@@ -1177,12 +1208,12 @@ function cmdSelfcheck() {
         Object.assign(process.env, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t.t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t.t' });
         try {
           const gout = (args) => (spawnSync('git', ['-C', grepo, ...args], { encoding: 'utf8' }).stdout || '').trim();
-          const klAuto1 = cmdKnowledgeLint(gk);
+          const klAuto1 = cmdKnowledgeLint(gk, true);   // 显式 fix：auto-fix 副作用（自动 commit）只在 opt-in 路径测
           const autoOk = klAuto1.rc === 0 && gout(['rev-list', '--count', 'HEAD']) === '1'
             && gout(['log', '-1', '--format=%s']) === 'chore: add union merge driver for append-only knowledge files'
             && gout(['show', 'HEAD', '--name-only', '--format=']) === '.gitattributes'
             && gout(['show', 'HEAD:.gitattributes']).split('\n').filter((l) => l.includes('merge=union')).length === 2;
-          const klAuto2 = cmdKnowledgeLint(gk);
+          const klAuto2 = cmdKnowledgeLint(gk, true);
           ok(autoOk && klAuto2.rc === 0 && !klAuto2.out.includes('appended(') && gout(['rev-list', '--count', 'HEAD']) === '1',
             'union rule autocommit: 追加成功恰 1 commit（subject/pathspec/两行规则）且二次 lint 零新 commit');
         } finally {
@@ -1203,7 +1234,7 @@ function cmdSelfcheck() {
         process.env.GIT_CONFIG_GLOBAL = '/dev/null';
         gitEnvKeys.forEach((k) => delete process.env[k]);
         try {
-          const kln = cmdKnowledgeLint(nk);
+          const kln = cmdKnowledgeLint(nk, true);   // 显式 fix：noident 降级分支只在 opt-in 路径测
           const staged = (spawnSync('git', ['-C', nrepo, 'diff', '--cached', '--name-only'], { encoding: 'utf8' }).stdout || '').trim();
           const hasHead = spawnSync('git', ['-C', nrepo, 'rev-parse', '--verify', '--quiet', 'HEAD'], { encoding: 'utf8' }).status === 0;
           ok(kln.rc === 0 && kln.out.includes('appended') && staged === '' && !hasHead,
@@ -1905,7 +1936,7 @@ function ensureUnionMergeRules(knowledgeRoot) {
   return { appended };
 }
 
-function cmdKnowledgeLint(kroot, readOnly = false) {   // readOnly=--scope 外仓：跳过 union auto-fix（外仓字节级不变，终闸 C 册；query 同契约）
+function cmdKnowledgeLint(kroot, fix = false) {   // 默认只读（不写不修，文档契约＝unified-memory SKILL.md「Lint 分工」）；fix=--fix 显式启用 union auto-fix
   const findings = [];
   const indexText = readOk(path.join(kroot, 'knowledge-index.md'));
   if (indexText === null) findings.push('BOOTSTRAP_MISSING knowledge-index.md（Layer 1 目录缺失——见 project-compound SKILL.md Bootstrap）');
@@ -1929,12 +1960,13 @@ function cmdKnowledgeLint(kroot, readOnly = false) {   // readOnly=--scope 外�
     if (src.length && !src.every((l) => /^(?:> )?\*\*Source:\*\* \S.* @ [0-9a-f]{7,40}$/.test(l)))
       findings.push(`BORROW_SOURCE_FMT modules/${path.basename(p)} Source 行格式非法（**Source:** <上游路径> @ <hex 7-40 位>；hex=上游文件 sha256 前 12 位或上游 git short-sha）`);
   }
-  const union = readOnly ? { skipped: true, appended: [] } : ensureUnionMergeRules(kroot); // Tier 1 auto-fix：不增 findings，rc 语义不变（无 git 根＝保守跳过）
-  const unionLine = union.skipped ? (readOnly ? 'union merge rule: skipped (read-only --scope)' : 'union merge rule: skipped (no git root)')
+  const union = fix ? ensureUnionMergeRules(kroot) : { appended: [], skipped: true, read_only: true }; // 默认只读零写入；--fix 才 auto-fix（不增 findings，rc 语义不变；无 git 根＝保守跳过）
+  const unionLine = union.skipped ? (union.read_only ? 'union merge rule: skipped (read-only)' : 'union merge rule: skipped (no git root)')
     : union.appended.length
       ? `union merge rule: appended(${union.appended.map((l) => path.basename(l.split(' ')[0])).join(', ')})`
       : 'union merge rule: ok';
-  const out = [...findings, unionLine, `knowledge lint: ${findings.length} findings（机械面：Tier 1 索引双向＋bootstrap＋union merge 规则 auto-fix＋Tier 2 断链；Tier 2/3 语义判断层归 project-compound Lint 过程）`].join('\n') + '\n';
+  const unionScope = fix ? 'union merge 规则 auto-fix' : 'union merge 规则（--fix 显式修复）';   // 脚注如实反映本次未落 auto-fix（lifecycle.mjs 仅认「knowledge lint:」末行前缀，不受影响）
+  const out = [...findings, unionLine, `knowledge lint: ${findings.length} findings（机械面：Tier 1 索引双向＋bootstrap＋${unionScope}＋Tier 2 断链；Tier 2/3 语义判断层归 project-compound Lint 过程）`].join('\n') + '\n';
   return { rc: findings.length ? 1 : 0, out };
 }
 
@@ -1956,7 +1988,7 @@ function usage() {
     '  score                    e-thresholds v0 确定性评分（stdout-only 只读；per-skill helped/counter/机会分母＋reuses 全域＋events 行数；两跑逐字节一致）',
     '  verify-anchors [--sample <0..1>]  skill-uses anchors 抽查（dotfiles-sha＝git cat-file -e；foreign 标 unverifiable-locally；violation 即 rc1）',
     '  knowledge query "<词>"   跨层检索：experiences（store）＋docs/agents/knowledge（modules/*.md＋knowledge-index.md），输出 {experiences,knowledge,knowledge_root}；--scope <外仓> 只读查外仓（仓根或直指知识根）',
-    '  knowledge lint           知识库机械检查（Tier 1 索引双向＋bootstrap＋union merge 规则 auto-fix＋Tier 2 断链；root＝AE_KNOWLEDGE_PATH > 自 cwd 向上 docs/agents/knowledge；--scope 只读同 query，不落 auto-fix）',
+    '  knowledge lint           知识库机械检查（Tier 1 索引双向＋bootstrap＋Tier 2 断链；默认只读不写不修，--fix 显式启用 union merge 规则修复；root＝AE_KNOWLEDGE_PATH > 自 cwd 向上 docs/agents/knowledge；--scope 只读同 query）',
     '  selfcheck                临时夹具 store 自检（含 legacy 无 summary 行）',
     `  默认 store: ${resolveDefaultStore()}（--store 覆盖；评测一律显式传 --store）`,
     '',
@@ -2042,8 +2074,11 @@ function main(argv) {
         if (!word) return { rc: 2, out: 'knowledge query: 缺关键词参数\n' + usage() };
         return cmdKnowledgeQuery(store, kroot, word);
       }
+      const fixBad = kargs.find((a) => a?.startsWith('--fix') && a !== '--fix');
+      if (fixBad) return { rc: 2, out: `knowledge lint: 未知旗标: ${fixBad}\n` + usage() };   // 防静默错解析：--fix=true 等号形式不识别即 rc2（终闸 B 册 W1 同类）
       if (kroot === null) return { rc: 1, out: 'knowledge lint: 未找到 docs/agents/knowledge（自 cwd 向上解析；AE_KNOWLEDGE_PATH 可覆盖）\n' };
-      return cmdKnowledgeLint(kroot, scope !== undefined);   // --scope 外仓只读：不落 union auto-fix（终闸 C 册）
+      const fix = kargs.includes('--fix');   // --fix 显式 opt-in 修复（默认只读）
+      return cmdKnowledgeLint(kroot, scope !== undefined ? false : fix);   // --scope 只读优先：与 --fix 同给时 --fix 忽略（外仓契约不容击穿，终闸 C 册）
     }
     default: return { rc: 2, out: usage() };
   }

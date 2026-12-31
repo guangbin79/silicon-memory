@@ -19,7 +19,7 @@ silicon-memory — 统一记忆 CLI
 
 Memory:      silicon-memory memory {capture|id|query|supersede|promote|validate|index|cards|score|verify|sync|lint <store>}
 Knowledge:   silicon-memory knowledge {query|ingest|lint}
-⚠ knowledge lint 不带 --scope 会对本仓执行 union auto-fix（改文件）；外仓只读核对请带 --scope。
+knowledge lint 默认只读（不写不修）；--fix 显式启用修复（union 规则等）。
 Lifecycle:   silicon-memory {load|settle|maintain|promote|retire}（统一记忆根命令控制面，见 skills/unified-memory/references/lifecycle.md；maintain 热层车厢委托 dream 引擎＝semantic-memory dream）
 
 治理类（practice/policy/evolution/groom/mount/constitution）属部署方私有 CLI，不在本仓。
