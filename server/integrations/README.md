@@ -7,7 +7,7 @@ harnesses reuse the shared scripts here.
 
 | Harness | Support | Wiring |
 |---|---|---|
-| opencode v2 | ✅ | in-process plugin: lifecycle hooks + native `memory_store` / `memory_recall` / `memory_feedback` tools (`opencode/`) |
+| opencode v2 | ✅ | in-process plugin: lifecycle hooks + native `memory_store` / `memory_recall` / `memory_feedback` / `memory_supersede` / `knowledge_query` tools (`opencode/`; `knowledge_query`＝薄壳 spawn CLI，opencode-only——其余 harness 同能力走 CLI 通道) |
 | Claude Code | ✅ | hooks: `UserPromptSubmit` + `PreCompact` (`claude-code/`) |
 | Kimi Code | ✅ | hooks: `[[hooks]]` or plugin manifest (`kimi-code/`) |
 | dsh (DeepSeek Harness) | ✅ | cordis overlay `-insert` adapter: `agent/pre-step` recall injection + `session/event` capture drained at the awaited `session/flush` window (`dsh/`) |
@@ -28,6 +28,8 @@ harnesses reuse the shared scripts here.
   opencode-only (v2 `session.idle` event). Shell adapters have no idle
   counterpart — their queued entries (chat/compaction sources) flush via the
   batch threshold (pending ≥ 20) or `semantic-memory distill` manually.
+- 跨项目知识/经验检索所有 harness 通用通道＝`silicon-memory knowledge query <词>
+  --scope <仓路径>`（本地文件层，只读免 ingest；不依赖 HTTP 服务与钩子面）。
 
 Environment: `MEMORY_PLUGIN_URL` (default `http://127.0.0.1:8765`),
 `MEMORY_PLUGIN_TOKEN`, `MEMORY_PLUGIN_LIMIT`, `MEMORY_PLUGIN_BUDGET_CHARS`,
