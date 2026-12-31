@@ -15,8 +15,8 @@
  *   6. task11：头块 top2 / 负例（fact、跨项目不进头块）/ 首钩无用户文本推迟 /
  *      INJECT_POSITION=system 回退；
  *   7. adapters：claude-code/kimi-code on-prompt.sh 的 remember 分支发 source=remember；
- *   8. A4：stable 线 ctx.tool.transform 注册恰 3 个原生工具（memory_store/memory_recall/
- *      memory_supersede，input 为 JSON Schema）；store→POST /ingest（body.source=remember、project 用 stable
+ *   8. A4：stable 线 ctx.tool.transform 注册恰 5 个原生工具（memory_store/memory_recall/
+ *      memory_supersede/memory_feedback/knowledge_query，input 为 JSON Schema）；store→POST /ingest（body.source=remember、project 用 stable
  *      线变量、input.text→body.content）；recall→POST /recall（query/limit 透传）；
  *      supersede→POST /api/memory/retire（uid/by 透传，统一生命周期端点）；fetch reject→返回不可达错误串（含 setup 提示）绝不 throw（独立 10s 超时面）。
  *
@@ -518,11 +518,13 @@ console.log("ok  插件 options: env 优先于 options，options 补空缺（lim
 
 // ---------- A4：stable 线原生工具 memory_store / memory_recall（fetch mock 验证转发契约） ----------
 
-assert.equal(toolDefs.length, 3, `原生工具应恰注册 3 个（实际 ${toolDefs.length}）`);
+assert.equal(toolDefs.length, 5, `原生工具应恰注册 5 个（实际 ${toolDefs.length}）`);
 const storeTool = toolDefs.find((t) => t.name === "memory_store");
 const recallTool = toolDefs.find((t) => t.name === "memory_recall");
 const supTool = toolDefs.find((t) => t.name === "memory_supersede");
-assert.ok(storeTool && recallTool && supTool, "工具名应为 memory_store / memory_recall / memory_supersede");
+const fbTool = toolDefs.find((t) => t.name === "memory_feedback");
+const kqTool = toolDefs.find((t) => t.name === "knowledge_query");
+assert.ok(storeTool && recallTool && supTool && fbTool && kqTool, "工具名应为 memory_store / memory_recall / memory_supersede / memory_feedback / knowledge_query");
 for (const t of toolDefs) {
   assert.equal(t.input.type, "object", `${t.name} input 应为 JSON Schema object`);
   assert.ok(t.input.properties && !Array.isArray(t.input.properties), `${t.name} input.properties 应为对象`);
@@ -533,7 +535,9 @@ assert.ok(storeTool.input.required.includes("text"), "store input 应必填 text
 assert.deepEqual(storeTool.input.properties.kind.enum, ["preference", "decision", "fact"], "kind 枚举应为三档");
 assert.ok(recallTool.input.required.includes("query"), "recall input 应必填 query");
 assert.ok(supTool.input.required.includes("uid") && supTool.input.required.includes("by"), "supersede input 应必填 uid/by");
-console.log("ok  原生工具注册: 恰 3 个（memory_store/memory_recall/memory_supersede），input 均为 JSON Schema");
+assert.ok(fbTool.input.required.includes("uid") && fbTool.input.required.includes("verdict"), "feedback input 应必填 uid/verdict");
+assert.ok(kqTool.input.required.includes("query") && kqTool.input.properties.scope, "knowledge_query input 应必填 query＋可选 scope");
+console.log("ok  原生工具注册: 恰 5 个（memory_store/memory_recall/memory_supersede/memory_feedback/knowledge_query），input 均为 JSON Schema");
 
 // fetch mock：验证转发契约（store 的 /ingest body.source=remember + stable 线 project；recall 透传 query/limit）
 const realFetch = globalThis.fetch;
