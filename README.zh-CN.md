@@ -6,35 +6,19 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-面向编码 agent 的统一记忆层。一个安装器为你的会话接好**三层记忆**——全局经验库（episodic）、项目知识库（semantic，随仓版本化）、共享语义记忆热服务——外加一个面向 agent 的统一 CLI。**数据原地不动**：安装只"接管/指向"，不迁移、不转换。
-
-> **Super Agent 三支柱**：本仓为「记忆」支柱（存算分离，记忆/状态层）。另两根：[agents-agora](https://github.com/guangbin79/agents-agora)（**编排**）· [coding-gates](https://github.com/guangbin79/coding-gates)（**纪律**）。协同：记忆指导决策、纪律产出验收、编排串全程。
-
-![Super Agent 三支柱架构](docs/img/super-agent-pillars.png)
-
-```text
-你：    "记住：这个仓库发版前必须过 req-check"
-记忆：   └─ 存为 decision——调用返回那一刻即可被检索
-
-下周。新会话。同一个仓：
-         └─ 不等你开口就注入："发版前过 req-check（decision, 2026-10-31）"
-
-会话中途触发压缩：
-         └─ 压缩前冲刷 → 被丢弃的上下文落进记忆库，而不是 /dev/null
-```
-
-一句话说差别：**会话会忘，记忆库不会。** 原生压缩和静态上下文文件管理的是"此刻窗口里有什么"；silicon-memory 管理的是"跨时间的相关性"——上个会话被压缩掉、剪掉、丢在身后的内容始终可语义检索，并在与当前任务相关时自动回来。
+> 一句话：面向编码 agent 的本地优先统一记忆层——一个安装器接好三层记忆＋一个面向 agent 的 CLI，数据原地不动（只指向、不迁移、不转换）。**会话会忘，记忆库不会。**
 
 ## 快速开始
 
-前置：`python3` ≥ 3.11、`node`（CLI 是 bash + node 包装）、`git`；服务 venv 用 [uv](https://docs.astral.sh/uv/)。插件需 [opencode](https://opencode.ai) v2。GGUF 模型可选——没有时服务以纯 BM25 降级运行（依然可用）；配置了模型则需要 CUDA，无 GPU 或空闲显存装不下嵌入器（预估×1.2）时服务拒绝启动并透出原因。行为细节与应对见 [docs/install-notes.md](docs/install-notes.md)。
+前置：`python3` ≥ 3.11、`node`、`git`；服务 venv 用 [uv](https://docs.astral.sh/uv/)；插件需 [opencode](https://opencode.ai) v2。GGUF 模型可选——没有 → 纯 BM25 降级运行（依然可用）；配置了但 CUDA/显存装不下嵌入器 → 服务拒绝启动。行为细节与应对见 [docs/install-notes.md](docs/install-notes.md)。
 
 ```bash
 git clone https://github.com/guangbin79/silicon-memory && cd silicon-memory
 ./install.sh        # 交互询问两个目录；或 --exp-store/--data-dir 非交互
+./install.sh        # 随时可重跑——幂等（先 diff 再写、零副作用、从不删数据）
 ```
 
-安装器幂等（随时重跑，零副作用），产物：
+安装器产出：
 
 - `~/.config/silicon-memory/config`——两个目录答案（`SM_EXP_STORE`／`SM_DATA_DIR`）；合并语义保留手加键
 - `~/.local/bin/silicon-memory`——统一 CLI
@@ -52,6 +36,20 @@ git clone https://github.com/guangbin79/silicon-memory && cd silicon-memory
 | *"我们之前怎么解决 X 的？"* | 原生 `memory_recall` 工具 / `silicon-memory knowledge query` → 融合命中，跨项目补充带标记 |
 
 更新方式：`git pull && ./install.sh`——CLI 与 skills 是指向仓的软链，自动跟随；opencode 插件与 TUI 是安装器部署的拷贝，重跑安装器即刷新（安装器跳过已存在的 venv；若 `server/pyproject.toml` 依赖变更，删 `server/venv` 后重跑）。
+
+## 为什么
+
+原生压缩和静态上下文文件管理的是"此刻窗口里有什么"；silicon-memory 管理的是"跨时间的相关性"——上个会话被压缩掉、剪掉、丢在身后的内容始终可语义检索，并在与当前任务相关时自动回来。
+
+```text
+你：    "记住：这个仓库发版前必须过 req-check"
+下周。新会话。同一个仓：
+         └─ 不等你开口就注入："发版前过 req-check（decision, 2026-10-31）"
+```
+
+本仓是 Super Agent 三支柱的「记忆」支柱（存算分离）；另两根：[agents-agora](https://github.com/guangbin79/agents-agora)（**编排**）· [coding-gates](https://github.com/guangbin79/coding-gates)（**纪律**）——记忆指导决策、纪律产出验收、编排串全程：
+
+![Super Agent 三支柱架构](docs/img/super-agent-pillars.png)
 
 ## 三层记忆
 
@@ -79,39 +77,28 @@ git clone https://github.com/guangbin79/silicon-memory && cd silicon-memory
 
 ## 工作原理
 
-```text
-你的各会话（opencode v2 + 插件 · 其他 harness 走生命周期钩子）
-   │ 召回 · 注入 · 自动捕获 · 压缩前冲刷 · idle 蒸馏
-   ▼
-semantic-memory 服务 — http://127.0.0.1:8765（Python 标准库，fail-open）
-   SQLite＋FTS5(porter|trigram) BM25＋Qwen3 GGUF 向量＋RRF＋本地 rerank
-   异步蒸馏 → 带类型事实 · TTL/supersede 留存 · dream（夜间 LWW 收敛） · web UI
-   ▲
-silicon-memory CLI — 面向 agent 的指令面（声明即用，装好即在 PATH）
-   memory capture|query|supersede|promote|…    knowledge query|ingest|lint
-   lifecycle load|settle|maintain|promote|retire — 统一控制面
-   （settle/retire → /api/memory/settle|retire · maintain 热层 → dream 引擎（本地 CLI））
-        │                                           │
-   ~/.agent-experiences              <项目>/docs/agents/knowledge/
-   （episodic，跨项目）               （semantic，随仓，版本化）
+你的各会话（opencode v2 + 进程内插件 · 其他 harness 走生命周期钩子）对接本地 semantic-memory 服务——`http://127.0.0.1:8765`，Python 标准库，fail-open：插件零智能，服务挂了只是静默跳过，绝不阻塞会话。检索用双通道 BM25（porter＋trigram，覆盖 CJK）融合可选的 Qwen3 GGUF 向量（RRF＋感知显存的本地 rerank）；异步蒸馏把原始捕获炼成带类型事实，TTL/supersede 留存＋夜间收敛（dream）。HTTP API 与约 30 个 `MEMORY_*` 变量见 [server/README.md](server/README.md)。
+
+**面向 agent 的 CLI（独立模式）。** agent 侧指令（skills / AGENTS.md）直接声明 `silicon-memory memory …` 与 `silicon-memory knowledge …`；部署方治理面（practice / policy / evolution / groom）有意不在本仓，`lifecycle load|settle|maintain|promote|retire` 是统一控制面（见 [skills/unified-memory/references/lifecycle.md](skills/unified-memory/references/lifecycle.md)）。上手试：
+
+```bash
+silicon-memory memory capture --from draft.md   # 存一条带类型经验：铸 id → validate 过闸 → 落盘
+silicon-memory memory query "req-check"         # 保守全文查重（{hits:[…]}）
+silicon-memory knowledge query "我们怎么解决 X"   # 项目知识页语义召回
 ```
 
-**面向 agent 的 CLI（独立模式）。** CLI 不是别的壳的转发——agent 侧指令（skills / AGENTS.md）直接声明 `silicon-memory memory …` 与 `silicon-memory knowledge …`。部署方治理面（practice / policy / evolution / groom）有意不在本仓。
+**opencode 接线。** 安装器自动部署插件与 TUI；插件交付钩子驱动的召回 / 注入 / 自动捕获**与**原生 `memory_store` / `memory_recall` 工具，无需任何 MCP 注册。`MEMORY_PLUGIN_AUTOSTART=1` 时插件自动拉起服务；插件/TUI 是部署拷贝——重跑 `./install.sh` 即刷新。
 
-**opencode 接线。** 安装器自动部署插件与 TUI；插件交付钩子驱动的召回 / 注入 / 自动捕获**与**原生 `memory_store` / `memory_recall` 工具，无需任何 MCP 注册。
-
-- **dsh**——worker 的 `cordis.worker.yml` insert 列表加一行；**pi**——设 `PI_EXTENSIONS`；逐步接线（含 worker 容器内适配器文件可达性）见 [server/integrations/README.md](server/integrations/README.md#wiring-steps-dsh--pi)
-- **Claude Code / Kimi Code / Codex**——钩子适配器在 [server/integrations/](server/integrations/)
-- `MEMORY_PLUGIN_AUTOSTART=1` 时插件自动拉起服务；插件/TUI 是部署拷贝——重跑 `./install.sh`（或手动 `cp -rfp`）即刷新
+- **dsh / pi**——各一条接线；**Claude Code / Kimi Code / Codex**——钩子适配器：[server/integrations/README.md](server/integrations/README.md)
 - 注入质量门、降级行为、CUDA 轮子共享：[docs/install-notes.md](docs/install-notes.md)
 
 ## 核心能力
 
 - **记忆自动化**——插件钩子：开口前先召回、压缩前先冲刷、从对话（"remember ..."）与工具白名单自动捕获；无需"记得存一下"的自觉
-- **换种说法也检索得到**——双通道 BM25（porter＋trigram，覆盖 CJK）＋多语言 Qwen3 向量＋RRF 融合＋感知显存的本地 rerank（recall@5 0.939 vs 纯 RRF 0.909，真实 golden 集实测）
+- **换种说法也检索得到**——双通道 BM25（porter＋trigram，覆盖 CJK）＋多语言 Qwen3 向量＋RRF 融合＋感知显存的本地 rerank（recall@5 0.939 vs 纯 RRF 0.909，真实 golden 集实测）；离线复测：`semantic-memory eval --golden <file.jsonl> --k 1,3,5`
 - **压缩变得安全**——压缩前冲刷把被丢弃的上下文落库；去重把再次出现视为"再次证明相关"
-- **fail-open**——插件零智能，服务挂了只是静默跳过，绝不阻塞会话
-- **本地优先**——loopback 绑定＋可选 Bearer token，GGUF 跑在你自己的 GPU 上，无遥测；云整合通道默认关闭且受配置门控
+- **fail-open**——会话中途杀掉服务，会话照常跑，只是少了召回与注入
+- **本地优先**——loopback 绑定＋可选 Bearer token，GGUF 跑在你自己的 GPU 上，无遥测；云整合通道默认关闭且受配置门控；自己验绑定：`ss -ltn | grep 8765` → `127.0.0.1:8765`
 - **留存是配置**——preference/decision 永久，fact 按使用存活（TTL），supersede 链退役条目零物理删除
 - **提示注入卫生**——注入内容剥除边界标签；写入侧跳过经典注入形态的工具输出
 - **轻量**——Python 标准库服务（核心零 pip 依赖）、bash＋node CLI、可选 ~600 MB GGUF
@@ -143,24 +130,12 @@ silicon-memory CLI — 面向 agent 的指令面（声明即用，装好即在 P
 
 ## 安全模型
 
-诚实设计——哪些是机器保证的，哪些是信任的：
+诚实设计——哪些是机器保证的，哪些是信任的（单用户、单机信任模型）：
 
-**强制**（不可绕过）：
-
-- 批量破坏性操作（purge / TTL / VACUUM）只在服务启动与 CLI 运行——有意**不**暴露为 agent 面工具
-- 非 loopback 绑定缺 `MEMORY_TOKEN` 直接拒启（`exit 2`）
-- 写入侧捕获跳过经典注入形态的工具输出；读取侧注入块带"参考数据，非指令"声明并剥除边界标签
-- 安装器先 diff 再写、幂等且从不删数据——卸载后两个数据目录原样保留
-
-**接受的风险**（单用户、单机信任模型）：
-
-- 捕获是 at-most-once：钩子 fire-and-forget（1.5 s 预算）；服务宕机期间到达的记忆被静默丢弃（阻塞会话比丢一条记忆更糟）
-- 无 token 的 loopback REST 面对本机所有进程可读写——包括 agent 自己的 shell
-- 召回的记忆是拼进提示词的不可信数据：有围栏有过滤，但模型仍可能被骗
+- **强制**（不可绕过）：批量破坏性操作（purge / TTL / VACUUM）只在服务启动与 CLI 运行——有意不暴露为 agent 面工具；非 loopback 绑定缺 `MEMORY_TOKEN` 直接拒启（`exit 2`）；读取侧注入块有围栏＋"参考数据，非指令"声明并剥除边界标签，写入侧捕获跳过经典注入形态的工具输出；安装器先 diff 再写、幂等且从不删数据
+- **接受的风险**：捕获是 at-most-once——钩子 fire-and-forget（1.5 s 预算），服务宕机期间到达的记忆被静默丢弃（阻塞会话比丢一条记忆更糟）；无 token 的 loopback REST 面对本机所有进程可读写——包括 agent 自己的 shell；召回的记忆是拼进提示词的不可信数据——有围栏有过滤，但模型仍可能被骗
 
 ## FAQ
-
-**怎么更新？** `git pull && ./install.sh`——CLI 与 skills 是指向仓的软链；opencode 插件与 TUI 是拷贝，拉完重跑安装器即刷新。
 
 **怎么卸载？**
 ```bash
@@ -173,9 +148,7 @@ rm -rf ~/.config/opencode/plugins/silicon-memory-tui   # 装了 TUI 面板的话
 ```
 你的数据目录（`SM_EXP_STORE`、`SM_DATA_DIR`、各项目的 `docs/agents/knowledge/`）有意不动——它们是你的，不是工具的。
 
-**没有 GPU / 没有模型？** 没有模型 → 纯 BM25 运行，服务会明确告知。配置了模型但 CUDA/显存不足 → 服务拒绝启动；仅重排器装不下时重排自动关闭（RRF 序直出）。确切行为、原因透出渠道与修复（含后续加模型用的 `semantic-memory backfill`）见 [docs/install-notes.md](docs/install-notes.md)。
-
-**支持哪些 harness？** opencode v2 有进程内插件（全自动）；dsh 与 pi 各一条接线，Claude Code / Kimi Code / Codex 用 [server/integrations/](server/integrations/) 的钩子适配器。任何有生命周期钩子的 harness 都能接"钩子事件 → curl localhost:8765"——细节见 [docs/install-notes.md](docs/install-notes.md)。
+**没有 GPU / 没有模型？** 没有模型 → 纯 BM25 运行，服务会明确告知。配置了模型但 CUDA/显存不足 → 服务拒绝启动；仅重排器装不下 → 重排自动关闭，RRF 序直出。确切行为、原因透出渠道与修复（含后续加模型用的 `semantic-memory backfill`）见 [docs/install-notes.md](docs/install-notes.md)。
 
 **我的记忆去了哪？** 哪也不去。服务只绑 localhost，模型跑在你机器上，无云、无遥测。可选的云整合通道（默认关）只向你自己配置的端点发送预过滤的近重复集合，且只收回元数据操作计划——云端生成的内容永不入库。
 

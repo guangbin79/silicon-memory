@@ -6,35 +6,19 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Unified memory for coding agents. One installer wires **three memory layers** into your session — global experience (episodic), project knowledge (semantic, in-repo), and a hot semantic-memory service — with one agent-facing CLI. **Data stays where it lives**: installation only points to it, never migrates or converts.
-
-> **Super Agent pillars**: this repo is the **memory** pillar (store/compute separation, the memory/state layer). The other two: [agents-agora](https://github.com/guangbin79/agents-agora) (**orchestration**) · [coding-gates](https://github.com/guangbin79/coding-gates) (**discipline**). Synergy: memory feeds decisions, discipline produces acceptance, orchestration strings the loop.
-
-![Super Agent pillars architecture](docs/img/super-agent-pillars.png)
-
-```text
-You:    "Remember: this repo requires req-check before any release"
-memory:  └─ stored as a decision — keyword-searchable the moment it returns
-
-Next week. New session. Same repo:
-         └─ injected before you ask: "run req-check before release (decision, 2026-10-31)"
-
-Compaction fires mid-session:
-         └─ pre-compaction flush → discarded context lands in the store, not /dev/null
-```
-
-The difference in one line: **the session forgets; the store doesn't.** Native compaction and static context files manage what is *in the window right now*; silicon-memory manages *relevance over time* — everything compressed away, pruned, or left behind in a previous session stays semantically searchable and comes back automatically when it becomes relevant to the current task.
+> TL;DR: Local-first unified memory for coding agents — one installer wires three memory layers plus one agent-facing CLI into your session; your data stays where it lives (pointed at, never migrated or converted). **The session forgets; the store doesn't.**
 
 ## Quick Start
 
-Prerequisites: `python3` ≥ 3.11, `node` (the CLI is a bash + node wrapper), `git`; [uv](https://docs.astral.sh/uv/) for the service venv. [opencode](https://opencode.ai) v2 for the plugin. GGUF models are optional — without them the service runs BM25-only (still useful); with models configured, CUDA is required, and the service refuses to start when free VRAM can't fit the embedder (estimate ×1.2). Behavior details and workarounds: [docs/install-notes.md](docs/install-notes.md).
+Prerequisites: `python3` ≥ 3.11, `node`, `git`; [uv](https://docs.astral.sh/uv/) for the service venv; [opencode](https://opencode.ai) v2 for the plugin. GGUF models are optional — none → BM25-only (still useful); configured but CUDA/VRAM can't fit the embedder → the service refuses to start. Behavior details and workarounds: [docs/install-notes.md](docs/install-notes.md).
 
 ```bash
 git clone https://github.com/guangbin79/silicon-memory && cd silicon-memory
 ./install.sh        # asks two directories; or --exp-store/--data-dir for non-interactive
+./install.sh        # re-run any time — idempotent (diff-before-write, zero side effects, never deletes data)
 ```
 
-The installer is idempotent (re-run any time, zero side effects) and leaves:
+The installer leaves:
 
 - `~/.config/silicon-memory/config` — your two answers (`SM_EXP_STORE` / `SM_DATA_DIR`); merge semantics preserve hand-added keys
 - `~/.local/bin/silicon-memory` — the unified CLI
@@ -52,6 +36,20 @@ Now just talk to your session as usual:
 | *"how did we solve X before?"* | native `memory_recall` tool / `silicon-memory knowledge query` → fused hits, cross-project extras flagged |
 
 Update path: `git pull && ./install.sh` — the CLI and skills are symlinks into the repo and follow automatically; the opencode plugin and TUI are copies the installer deploys, so re-running the installer refreshes them (the installer skips an existing venv; if `server/pyproject.toml` dependencies changed, delete `server/venv` and re-run).
+
+## Why
+
+Native compaction and static context files manage what is *in the window right now*; silicon-memory manages *relevance over time* — everything compressed away, pruned, or left behind in a previous session stays semantically searchable and comes back automatically when it becomes relevant to the current task.
+
+```text
+You:    "Remember: this repo requires req-check before any release"
+Next week. New session. Same repo:
+         └─ injected before you ask: "run req-check before release (decision, 2026-10-31)"
+```
+
+It is the **memory** pillar of Super Agent (store/compute separation); the other two: [agents-agora](https://github.com/guangbin79/agents-agora) (**orchestration**) · [coding-gates](https://github.com/guangbin79/coding-gates) (**discipline**) — memory feeds decisions, discipline produces acceptance, orchestration strings the loop:
+
+![Super Agent pillars architecture](docs/img/super-agent-pillars.png)
 
 ## The Three Layers
 
@@ -79,39 +77,28 @@ Compaction makes the window fit; the memory layer makes compression safe.
 
 ## How It Works
 
-```text
-Your sessions (opencode v2 + plugin · other harnesses via lifecycle hooks)
-   │ recall · inject · auto-capture · pre-compaction flush · idle distill
-   ▼
-semantic-memory service — http://127.0.0.1:8765 (Python stdlib, fail-open)
-   SQLite + FTS5(porter|trigram) BM25 + Qwen3 GGUF vectors + RRF + local rerank
-   async distillation → typed facts · TTL/supersede retention · dream (nightly LWW consolidation) · web UI
-   ▲
-silicon-memory CLI — the agent-facing face (declare it, it's on PATH)
-   memory capture|query|supersede|promote|…    knowledge query|ingest|lint
-   lifecycle load|settle|maintain|promote|retire — unified control plane
-   (settle/retire → /api/memory/settle|retire · maintain hot → dream engine via local CLI)
-        │                                           │
-   ~/.agent-experiences              <project>/docs/agents/knowledge/
-   (episodic, cross-project)         (semantic, in-repo, versioned)
+Your sessions (opencode v2 + in-process plugin · other harnesses via lifecycle hooks) talk to a local semantic-memory service — `http://127.0.0.1:8765`, Python stdlib, fail-open: the plugin holds zero intelligence and a dead service means silent skips, never a blocked session. Retrieval fuses dual-channel BM25 (porter + trigram, CJK-capable) with optional Qwen3 GGUF vectors via RRF and a VRAM-aware local rerank; async distillation turns raw captures into typed facts with TTL/supersede retention and nightly consolidation (dream). HTTP API and the ~30 `MEMORY_*` variables: [server/README.md](server/README.md).
+
+**Agent-facing CLI (standalone model).** Agent-side instructions (skills / AGENTS.md) declare `silicon-memory memory …` / `silicon-memory knowledge …` directly; deployment-side governance faces (practice / policy / evolution / groom) are intentionally not in this repo, and `lifecycle load|settle|maintain|promote|retire` is the unified control plane (see [skills/unified-memory/references/lifecycle.md](skills/unified-memory/references/lifecycle.md)). Try it:
+
+```bash
+silicon-memory memory capture --from draft.md   # file a typed experience: mint id → validate → store
+silicon-memory memory query "req-check"         # conservative full-text lookup ({hits:[…]})
+silicon-memory knowledge query "how do we X"    # semantic recall over project knowledge pages
 ```
 
-**Agent-facing CLI (standalone model).** The CLI is not a shell through something else — agent-side instructions (skills / AGENTS.md) declare `silicon-memory memory …` and `silicon-memory knowledge …` directly. Deployment-side governance faces (practice / policy / evolution / groom) are intentionally not in this repo.
+**opencode wiring.** The installer deploys the plugin and TUI; the plugin delivers hook-driven recall / injection / auto-capture **and** the native `memory_store` / `memory_recall` tools — no MCP registration needed. `MEMORY_PLUGIN_AUTOSTART=1` lets the plugin spawn the service; plugin/TUI are deployed copies — re-run `./install.sh` to refresh.
 
-**opencode wiring.** The installer deploys the plugin and TUI automatically; the plugin delivers hook-driven recall / injection / auto-capture **and** the native `memory_store` / `memory_recall` tools — no MCP registration needed.
-
-- **dsh** — one line in the worker's `cordis.worker.yml` insert list; **pi** — set `PI_EXTENSIONS`; step-by-step (incl. making the adapter files reachable inside worker containers) in [server/integrations/README.md](server/integrations/README.md#wiring-steps-dsh--pi)
-- **Claude Code / Kimi Code / Codex** — hook adapters in [server/integrations/](server/integrations/)
-- `MEMORY_PLUGIN_AUTOSTART=1` lets the plugin spawn the service; plugin/TUI are deployed copies — re-run `./install.sh` (or `cp -rfp`) to refresh
+- **dsh / pi** — one entry each; **Claude Code / Kimi Code / Codex** — hook adapters: [server/integrations/README.md](server/integrations/README.md)
 - Injection quality gate, degradation behavior, CUDA wheel sharing: [docs/install-notes.md](docs/install-notes.md)
 
 ## Highlights
 
 - **Automatic memory** — plugin hooks: relevant recall before you ask, flush before compaction, capture from chat ("remember ...") and a tool whitelist; no manual "save this" discipline required
-- **Retrieval that survives phrasing** — dual-channel BM25 (porter + trigram, CJK-capable) + multilingual Qwen3 embeddings + RRF fusion + VRAM-aware local rerank (recall@5 0.939 vs 0.909 RRF-only, measured on a real golden set)
+- **Retrieval that survives phrasing** — dual-channel BM25 (porter + trigram, CJK-capable) + multilingual Qwen3 embeddings + RRF fusion + VRAM-aware local rerank (recall@5 0.939 vs 0.909 RRF-only, measured on a real golden set); re-measure offline: `semantic-memory eval --golden <file.jsonl> --k 1,3,5`
 - **Compression made safe** — pre-compaction flush lands discarded context in the store; dedup treats recurrence as "proven relevant again"
-- **Fail-open** — the plugin holds zero intelligence and a dead service means silent skips, never a blocked session
-- **Local-first** — loopback bind, optional Bearer token, GGUF models on your own GPU, no telemetry; the cloud-consolidation channel is config-gated and off by default
+- **Fail-open** — kill the service mid-session and the session just keeps going, minus recall and injection
+- **Local-first** — loopback bind, optional Bearer token, GGUF models on your own GPU, no telemetry; the cloud-consolidation channel is config-gated and off by default; check the bind yourself: `ss -ltn | grep 8765` → `127.0.0.1:8765`
 - **Retention is configuration** — preference/decision permanent, facts survive on use (TTL), supersede chain retires entries with zero physical deletion
 - **Prompt-injection hygiene** — boundary tags stripped from injected content; capture skips tool output shaped like classic injection patterns
 - **Lightweight** — Python stdlib service (zero pip dependencies at the core), bash + node CLI, optional ~600 MB GGUF
@@ -143,24 +130,12 @@ Everything else — ~30 `MEMORY_*` variables covering recall quality (cosine flo
 
 ## Safety Model
 
-Honest by design — what's machine-checked vs what's trusted:
+Honest by design — what's machine-checked vs what's trusted (single-user, single-machine):
 
-**Enforced** (cannot be bypassed):
-
-- Bulk destructive operations (purge / TTL / VACUUM) run only at service startup and via the CLI — deliberately **not** exposed as agent-facing tools
-- Non-loopback bind without `MEMORY_TOKEN` is refused at startup (`exit 2`)
-- Write-side capture skips prompt-injection-shaped tool output; read-side injected blocks carry a "reference data, not instructions" notice with boundary-tag stripping
-- The installer is diff-before-write idempotent and never deletes data — uninstalling leaves both data directories untouched
-
-**Accepted risks** (single-user, single-machine trust model):
-
-- Capture is at-most-once: hooks fire-and-forget with a 1.5 s budget; memories arriving while the service is down are silently dropped (a blocked session is worse than a missed memory)
-- A tokenless loopback REST surface is readable/writable by every local process — including the agent's own shell
-- Recalled memories are untrusted data spliced into prompts: fenced and filtered, but a model can still be fooled
+- **Enforced** (cannot be bypassed): bulk destructive operations (purge / TTL / VACUUM) run only at service startup and via the CLI — deliberately not agent-facing tools; non-loopback bind without `MEMORY_TOKEN` is refused at startup (`exit 2`); read-side injected blocks are fenced with a "reference data, not instructions" notice and boundary-tag-stripped, and write-side capture skips prompt-injection-shaped tool output; the installer is diff-before-write idempotent and never deletes data
+- **Accepted risks**: capture is at-most-once — hooks fire-and-forget within a 1.5 s budget, so memories arriving while the service is down are silently dropped (a blocked session is worse than a missed memory); the tokenless loopback REST surface is readable/writable by every local process, including the agent's own shell; recalled memories are untrusted data spliced into prompts — fenced and filtered, but a model can still be fooled
 
 ## FAQ
-
-**How do I update?** `git pull && ./install.sh` — the CLI and skills are symlinks into the repo; the opencode plugin and TUI are copies, so re-running the installer refreshes them after pulling.
 
 **How do I uninstall?**
 ```bash
@@ -173,9 +148,7 @@ rm -rf ~/.config/opencode/plugins/silicon-memory-tui   # if you installed the TU
 ```
 Your data directories (`SM_EXP_STORE`, `SM_DATA_DIR`, and every project's `docs/agents/knowledge/`) are intentionally left alone — they are yours, not the tool's.
 
-**No GPU / no models?** No models → BM25-only, and it tells you so. Models configured but CUDA/VRAM short → the service refuses to start, and rerank auto-disables when only the reranker doesn't fit. Exact behavior, where the reason is surfaced, and fixes (incl. `semantic-memory backfill` for adding models later): [docs/install-notes.md](docs/install-notes.md).
-
-**Which harnesses work?** opencode v2 gets the in-process plugin (fully automatic); dsh and pi wire with one entry each, and Claude Code / Kimi Code / Codex use the hook adapters in [server/integrations/](server/integrations/). Any harness with lifecycle hooks can wire "hook event → curl localhost:8765" — details in [docs/install-notes.md](docs/install-notes.md).
+**No GPU / no models?** No models → BM25-only, and it tells you so. Models configured but CUDA/VRAM short → the service refuses to start; only the reranker missing → rerank auto-disables, RRF order straight through. Exact behavior, where the reason is surfaced, and fixes (incl. `semantic-memory backfill` for adding models later): [docs/install-notes.md](docs/install-notes.md).
 
 **Where does my memory go?** Nowhere. The service binds to localhost, models run on your machine, there is no cloud and no telemetry. The optional cloud-consolidation channel (off by default) sends a pre-filtered near-duplicate set to an endpoint you configure and accepts back only a metadata plan — no cloud-generated content is ever stored.
 
