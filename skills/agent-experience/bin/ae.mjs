@@ -972,6 +972,22 @@ function cmdSelfcheck() {
         ok(klt.rc === 0 && klt.out.includes('0 findings'),
           'index header exempt: 全局主题表头与分隔行不再误报');
       }
+      // parseIndexNames 双格式：coding-gates 14 行 bullet 索引（链接文本≠stem）曾全量 INDEX_GAP 假阳性——bullet 分支回归
+      {
+        fs.writeFileSync(path.join(kroot, 'modules', 'req-discipline.md'), '# Req Discipline\n');
+        const bulletIdx = idxText + '- [req-gate 需求纪律](modules/req-discipline.md) — 测试即契约/微条目/req-check 门禁\n';
+        const bnames = parseIndexNames(bulletIdx);
+        ok(bnames.includes('req-discipline') && !bnames.includes('req-gate 需求纪律'),
+          'parseIndexNames 双格式: coding-gates bullet 行链接文本≠stem → 键＝stem req-discipline（非链接文本）');
+        ok(parseIndexNames('- [req-gate 需求纪律](modules/req-discipline.md#门禁) — 描述\n').join(',') === 'req-discipline',
+          'parseIndexNames 双格式: #锚尾 target 截锚 → 键仍＝stem req-discipline（防 DEAD_INDEX_ENTRY 假阳性）');
+        fs.writeFileSync(path.join(kroot, 'knowledge-index.md'), bulletIdx);
+        const klb = cmdKnowledgeLint(kroot);
+        ok(klb.rc === 0 && klb.out.includes('0 findings'),
+          'parseIndexNames 双格式: bullet＋pipe 混排索引双向对账 → rc0（INDEX_GAP 假阳性消除）');
+        fs.writeFileSync(path.join(kroot, 'knowledge-index.md'), idxText);   // 还原现场，后续 ghost 用例不受污染
+        fs.rmSync(path.join(kroot, 'modules', 'req-discipline.md'));
+      }
       fs.writeFileSync(path.join(kroot, 'modules', 'ghost.md'), '# Ghost\n'); // Tier 1 缺口：文件在、索引无行
       fs.writeFileSync(path.join(kroot, 'knowledge-index.md'), idxText + '| ghost-row | 无文件 | modules/ghost-row.md |\n');
       fs.writeFileSync(path.join(kroot, 'modules', 'auth.md'), '# Auth\n\nSee also: [gone](nope.md)\n');
@@ -1799,6 +1815,8 @@ function cmdKnowledgeQuery(store, kroot, word) {
 const parseIndexNames = (text) => {
   const names = [];
   for (const l of (text ?? '').split('\n')) {
+    const bullet = l.match(/^- \[([^\]]+)\]\(modules\/([^/#)\s]+)\.md(?:#[^)\s]*)?\)/);   // bullet 行（coding-gates 形态）：仅顶层 `- [文本](modules/x.md)`（可带 #锚）——对账键＝stem 非链接文本；其余形态不在支持面（漏认安全，目录扫描兜底）
+    if (bullet) { names.push(bullet[2]); continue; }
     if (!l.startsWith('|')) continue;
     const cells = l.split('|').map((c) => c.trim());
     const name = (cells[1] ?? '').replace(/`/g, '');
