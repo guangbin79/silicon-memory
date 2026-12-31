@@ -2,7 +2,10 @@
 // 每一条都对应一个当日真机故障——injectTail 裸字符串 content 崩会话、
 // HARNESS_NOISE_RE ^ 锚定漏检、采集污染。跑法：cd integrations/opencode && bun test
 import { describe, expect, test } from "bun:test"
-import { HARNESS_NOISE_RE, INJECTION_RE, REMEMBER_RE, setNoisePrefixes, taskEventNoise, injectTail, recentUserText, sidOf, transcriptText } from "./memory.ts"
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { HARNESS_NOISE_RE, INJECTION_RE, REMEMBER_RE, setNoisePrefixes, taskEventNoise, injectTail, recentUserText, sidOf, transcriptText, knowledgeQuery, setKnowledgeRunner } from "./memory.ts"
 
 describe("injectTail（v2 消息契约：content 须为 part 数组）", () => {
   test("注入消息 content 是 part 数组而非裸字符串（A.content.map 崩溃回归）", () => {
@@ -220,5 +223,43 @@ describe("transcriptText agora 回执剥除（压缩托管原料）", () => {
     expect(t).toContain("怎么修构建")
     expect(t).toContain("开工：先读任务页")
     expect(t).not.toContain("[agora] task ag-4df6c2")
+  })
+})
+
+describe("knowledge_query（跨项目知识/经验检索薄壳）", () => {
+  test("kq-happy: 真 CLI＋tmp fixture → knowledge[0].file 命中 modules/cache.md", async () => {
+    const root = mkdtempSync(join(tmpdir(), "kq-happy-"))
+    const kroot = join(root, "docs", "agents", "knowledge")
+    mkdirSync(join(kroot, "modules"), { recursive: true })
+    writeFileSync(join(kroot, "knowledge-index.md"), "# Knowledge Index\n\n| 模块 | 描述 | 路径 |\n|---|---|---|\n| cache | 缓存 | modules/cache.md |\n")
+    writeFileSync(join(kroot, "modules", "cache.md"), "# Cache\n\nkq-probe-token-zz7 缓存条目\n")
+    const parsed = JSON.parse(await knowledgeQuery("kq-probe-token-zz7", root))
+    expect(parsed.knowledge[0].file).toContain("modules/cache.md")
+  })
+
+  test("kq-empty: 空 query → 错误串含回落提示", async () => {
+    const out = await knowledgeQuery("   ")
+    expect(out).toContain("空查询")
+    expect(out).toContain("可回落 shell")
+  })
+
+  test("kq-failopen: runner 注入 throw → 错误串含「knowledge query 失败」不抛出", async () => {
+    setKnowledgeRunner(async () => { throw new Error("boom") })
+    try {
+      expect(await knowledgeQuery("任意词")).toContain("knowledge query 失败")
+    } finally {
+      setKnowledgeRunner(null)
+    }
+  })
+
+  test("kq-truncate: >8000 字符输出截断且 <9000", async () => {
+    setKnowledgeRunner(async () => "x".repeat(9000))
+    try {
+      const out = await knowledgeQuery("任意词")
+      expect(out.length).toBeLessThan(9000)
+      expect(out).toContain("截断")
+    } finally {
+      setKnowledgeRunner(null)
+    }
   })
 })

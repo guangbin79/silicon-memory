@@ -23,12 +23,16 @@
  *   "plugin": [["file:///path/to/opencode-plugin", {"url": "http://127.0.0.1:9000", "limit": 8}]]
  * stable 运行时（@opencode/plugin 2.x）则从 ctx.options 读取同一张表。
  *
- * 原生工具（stable 线，A4）：ctx.tool.transform 注册三个记忆工具，
+ * 原生工具（stable 线，A4）：ctx.tool.transform 注册四个记忆工具＋一个知识检索薄壳，
  *   memory_store  — 存记忆。input：text 必填，kind 可选 preference|decision|fact，
  *                   tags 可选；→ POST /ingest {content,kind,source:"remember",project}。
  *   memory_recall — 检索记忆。input：query 必填，limit 可选；→ POST /recall {query,limit}。
+ *   memory_supersede — 退役过时记忆。input：uid+by 必填；→ POST /api/memory/retire {uid,by}。
  *   memory_feedback — 记忆负反馈。input：uid+verdict 必填，wrong/stale 需 reason；
  *                   → POST /feedback {uid,verdict,reason,harness}。
+ *   knowledge_query — 跨项目知识/经验检索薄壳（独立 CLI，不经 HTTP 服务）：
+ *                   spawn ~/.local/bin/silicon-memory knowledge query <词> --scope <仓路径>；
+ *                   fail-open 同上；scope 缺省回落本项目目录。
  * 工具转发走独立 10s 超时（不与 hooks 的 1.5s 共用——工具调用值得等模型/DB），
  * 服务不可达返回错误串、绝不 throw（fail-open）；启动门拒启时透出
  * 「热记忆未启动：<原因>」（discovery file refused/reason，2026-11-09）。
@@ -178,6 +182,57 @@ async function postTool(path: string, body: unknown): Promise<string> {
     // 服务不可达：启动门拒启时读 discovery file 的原因透出（2026-11-09），否则笼统文案
     const why = await refusalReason();
     return why ? `热记忆未启动：${why}` : "memory service unreachable (run semantic-memory setup)";
+  }
+}
+
+// ---------- knowledge_query 薄壳（跨项目知识/经验检索，不经 HTTP 服务） ----------
+
+/** spawn 超时 15s（killSignal SIGKILL）：knowledge 层是本地文件扫描，正常亚秒级。 */
+const KQ_TIMEOUT_MS = 15_000;
+/** fail-open 错误串统一附回落提示（与 postTool 口径一致：结果可降级，会话不可阻断）。 */
+const KQ_HINT = "（可回落 shell 跑 silicon-memory knowledge query <词> --scope <仓路径>）";
+
+type KnowledgeRunner = (query: string, scope: string | undefined) => Promise<string>;
+
+/** 默认 runner：spawn 固定路径（bash 脚本自举 node PATH）；array-args 形态禁 shell 拼接；
+ * --scope 驱动 knowledge 根解析，cwd 同锚双保险。 */
+async function defaultKnowledgeRunner(query: string, scope: string | undefined): Promise<string> {
+  const { spawn } = await import("node:child_process");
+  const { homedir } = await import("node:os");
+  const args = ["knowledge", "query", query];
+  if (scope) args.push("--scope", scope);
+  return new Promise<string>((resolve, reject) => {
+    const child = spawn(`${homedir()}/.local/bin/silicon-memory`, args, {
+      cwd: scope, timeout: KQ_TIMEOUT_MS, killSignal: "SIGKILL",
+    });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d: Buffer) => { out += d; });
+    child.stderr.on("data", (d: Buffer) => { err += d; });
+    child.on("error", reject);
+    child.on("close", (code, signal) => {
+      if (code === 0) resolve(out);
+      else reject(new Error(`rc=${code}${signal ? ` signal=${signal}` : ""}${err.trim() ? `: ${err.trim().slice(0, 300)}` : ""}`));
+    });
+  });
+}
+
+/** 注入缝（agora mailRunner 同款惯例）：测试替换 runner，null 回默认。 */
+let knowledgeRunner: KnowledgeRunner = defaultKnowledgeRunner;
+export function setKnowledgeRunner(fn: KnowledgeRunner | null): void {
+  knowledgeRunner = fn ?? defaultKnowledgeRunner;
+}
+
+/** knowledge_query 工具体：空 query/CLI 缺失/超时/非零一律返回错误串，绝不 throw。 */
+export async function knowledgeQuery(query: unknown, scope?: string): Promise<string> {
+  const q = typeof query === "string" ? query.trim() : "";
+  if (!q) return `knowledge query 空查询 ${KQ_HINT}`;
+  try {
+    const out = (await knowledgeRunner(q, scope)).trim();
+    if (!out) return "knowledge query 零命中";
+    return out.length > 8000 ? out.slice(0, 8000) + "（截断——收窄 query 词元或缩 scope 重查）" : out;
+  } catch (e) {
+    return `knowledge query 失败：${e instanceof Error ? e.message : String(e)} ${KQ_HINT}`;
   }
 }
 
@@ -933,7 +988,7 @@ async function control(ctx: StableCtx, options?: Record<string, unknown>): Promi
           });
           editor.add({
             name: "memory_recall",
-            description: "检索跨会话记忆（BM25+向量混合）。不传 project 搜全局。跨项目知识查 CLI：knowledge query <词> --scope <仓路径>（只读免 ingest 转写）。",
+            description: "检索跨会话记忆（BM25+向量混合）。不传 project 搜全局。跨项目知识/经验检索用 knowledge_query 工具（只读免 ingest 转写）。",
             input: {
               type: "object",
               properties: {
@@ -983,6 +1038,22 @@ async function control(ctx: StableCtx, options?: Record<string, unknown>): Promi
                 reason: typeof input.reason === "string" ? input.reason : undefined,
                 harness: "opencode",
               }),
+            }),
+          });
+          editor.add({
+            name: "knowledge_query",
+            description:
+              "跨项目知识/经验检索薄壳（独立 CLI 本地文件实现，不经记忆服务）。input：query 必填，scope 可选（仓根或其 docs/agents/knowledge；缺省当前项目）。失败返回错误串，不影响会话。",
+            input: {
+              type: "object",
+              properties: {
+                query: { type: "string", description: "检索词元（可多词）" },
+                scope: { type: "string", description: "限定仓路径（缺省当前项目目录）" },
+              },
+              required: ["query"],
+            },
+            execute: async (input: any) => ({
+              content: await knowledgeQuery(input.query, input.scope || project),
             }),
           });
         });
